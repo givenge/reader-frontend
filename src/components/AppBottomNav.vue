@@ -25,6 +25,7 @@
           type="button"
           class="nav-item"
           :class="{ active: index === Math.round(position) }"
+          :style="{ '--item-zoom': itemZoom(index) }"
           :aria-current="index === activeIndex ? 'page' : undefined"
           :title="item.label"
           @pointerdown="startDrag($event, index)"
@@ -80,8 +81,14 @@ const dragPosition = ref<number | null>(null)
 const position = computed(() => dragPosition.value ?? pendingTab.value?.index ?? activeIndex.value)
 const iosKeyboardOpen = ref(false)
 
-let gesture: { pointerId: number; index: number; startX: number; width: number } | null = null
+let gesture: { pointerId: number; index: number; startX: number; startY: number; width: number } | null = null
 let suppressClick = false
+
+function itemZoom(index: number) {
+  if (dragPosition.value === null) return 1
+  const distance = Math.abs(index - dragPosition.value)
+  return 1 + 0.18 * Math.max(0, 1 - distance)
+}
 
 async function go(index: number) {
   const item = items[index]
@@ -98,7 +105,11 @@ async function go(index: number) {
 function startDrag(event: PointerEvent, index: number) {
   if (!event.isPrimary || event.button !== 0 || gesture) return
   const button = event.currentTarget as HTMLButtonElement
-  gesture = { pointerId: event.pointerId, index, startX: event.clientX, width: button.getBoundingClientRect().width }
+  gesture = {
+    pointerId: event.pointerId, index,
+    startX: event.clientX, startY: event.clientY,
+    width: button.getBoundingClientRect().width,
+  }
   suppressClick = false
   button.setPointerCapture(event.pointerId)
 }
@@ -106,7 +117,7 @@ function startDrag(event: PointerEvent, index: number) {
 function moveDrag(event: PointerEvent) {
   if (!gesture || event.pointerId !== gesture.pointerId) return
   const delta = event.clientX - gesture.startX
-  if (dragPosition.value === null && Math.abs(delta) < 4) return
+  if (dragPosition.value === null && (Math.abs(delta) < 4 || Math.abs(delta) <= Math.abs(event.clientY - gesture.startY))) return
   dragPosition.value = Math.max(0, Math.min(items.length - 1, gesture.index + delta / gesture.width))
 }
 
@@ -161,12 +172,11 @@ onBeforeUnmount(() => window.removeEventListener('app-viewport-change', syncKeyb
 }
 
 .bottom-nav {
-  --glass-tint: rgb(255 255 255 / 9%);
-  --glass-edge: rgb(44 56 68 / 23%);
+  --glass-tint: rgb(255 255 255 / 18%);
+  --glass-edge: rgb(32 30 27 / 17%);
   --glass-glint: rgb(255 255 255 / 88%);
-  --lens-tint: rgb(255 255 255 / 6%);
-  --nav-ink: #19202b;
-  --nav-selected: #005ec4;
+  --lens-tint: rgb(72 65 55 / 8%);
+  --nav-selected: color-mix(in srgb, var(--color-primary-dark) 85%, var(--color-text));
   --ink-halo: rgb(255 255 255 / 98%);
   position: relative;
   padding: 4px;
@@ -174,12 +184,11 @@ onBeforeUnmount(() => window.removeEventListener('app-viewport-change', syncKeyb
 }
 
 .theme-dark .bottom-nav {
-  --glass-tint: rgb(14 18 23 / 15%);
-  --glass-edge: rgb(230 241 255 / 23%);
-  --glass-glint: rgb(240 248 255 / 50%);
-  --lens-tint: rgb(220 240 255 / 4%);
-  --nav-ink: #f1f3f3;
-  --nav-selected: #83caff;
+  --glass-tint: rgb(20 20 20 / 20%);
+  --glass-edge: rgb(248 245 240 / 18%);
+  --glass-glint: rgb(255 253 249 / 55%);
+  --lens-tint: rgb(255 252 245 / 9%);
+  --nav-selected: var(--color-primary);
   --ink-halo: rgb(14 18 23 / 96%);
 }
 
@@ -193,8 +202,8 @@ onBeforeUnmount(() => window.removeEventListener('app-viewport-change', syncKeyb
   border: 1px solid var(--glass-edge);
   background: var(--glass-tint);
   box-shadow: inset 0 1px 0 var(--glass-glint), 0 2px 6px rgb(0 12 24 / 8%);
-  -webkit-backdrop-filter: blur(0.8px) saturate(110%);
-  backdrop-filter: blur(0.8px) saturate(110%);
+  -webkit-backdrop-filter: blur(1.5px) saturate(110%);
+  backdrop-filter: blur(1.5px) saturate(110%);
 }
 
 .nav-track {
@@ -222,24 +231,25 @@ onBeforeUnmount(() => window.removeEventListener('app-viewport-change', syncKeyb
 .nav-indicator::after {
   content: '';
   position: absolute;
-  inset: -8px 0;
+  inset: 0;
   border-radius: inherit;
-  transition: transform 140ms ease;
+  transition: inset 160ms var(--ease-out), opacity 160ms ease;
 }
 
 .nav-indicator::before {
   border: 1px solid var(--glass-edge);
   background: var(--lens-tint);
-  box-shadow: inset 0 1px 1px var(--glass-glint), 0 2px 5px rgb(0 16 28 / 10%);
+  box-shadow: inset 0 1px 1px var(--glass-glint), inset 0 -1px 0 var(--glass-edge);
+  -webkit-backdrop-filter: blur(4px) saturate(115%);
+  backdrop-filter: blur(4px) saturate(115%);
 }
 
-/* Only the curved bevel diffuses the backdrop. The centre stays clear. */
 .nav-indicator::after {
   padding: 2.5px;
+  opacity: 0.28;
   background: conic-gradient(from -35deg,
-    var(--glass-glint), rgb(126 201 255 / 48%) 10%, transparent 23%,
-    rgb(255 222 179 / 36%) 37%, var(--glass-glint) 53%, transparent 72%,
-    rgb(152 196 235 / 38%) 88%, var(--glass-glint));
+    var(--glass-glint), transparent 21%, var(--glass-edge) 35%,
+    var(--glass-glint) 53%, transparent 74%, var(--glass-glint));
   -webkit-backdrop-filter: blur(3px) saturate(160%);
   backdrop-filter: blur(3px) saturate(160%);
   -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
@@ -254,7 +264,18 @@ onBeforeUnmount(() => window.removeEventListener('app-viewport-change', syncKeyb
 
 .is-dragging .nav-indicator::before,
 .is-dragging .nav-indicator::after {
-  transform: scale(1.015, 1.05);
+  inset: -9px -8px;
+}
+
+.is-dragging .nav-indicator::before {
+  background: transparent;
+  box-shadow: inset 0 1px 1px var(--glass-glint), 0 3px 8px rgb(0 0 0 / 14%);
+  -webkit-backdrop-filter: saturate(135%);
+  backdrop-filter: saturate(135%);
+}
+
+.is-dragging .nav-indicator::after {
+  opacity: 1;
 }
 
 .nav-item {
@@ -265,7 +286,7 @@ onBeforeUnmount(() => window.removeEventListener('app-viewport-change', syncKeyb
   gap: 8px;
   min-height: 58px;
   border-radius: 999px;
-  color: var(--nav-ink);
+  color: var(--color-text);
   font-size: var(--text-sm);
   font-weight: 600;
   text-shadow: 0 0 2px var(--ink-halo), 0 1px 3px var(--ink-halo);
@@ -279,8 +300,23 @@ onBeforeUnmount(() => window.removeEventListener('app-viewport-change', syncKeyb
   filter: drop-shadow(0 0 1px var(--ink-halo));
 }
 
+.nav-item svg,
+.nav-item span {
+  transform: scale(var(--item-zoom, 1));
+  transition: transform 140ms var(--ease-out);
+}
+
+.is-dragging .nav-item :is(svg, span) {
+  transition: none;
+}
+
 .nav-item.active {
   color: var(--nav-selected);
+}
+
+.nav-item.active svg {
+  color: var(--color-primary);
+  stroke-width: 2.4;
 }
 
 .nav-item span {
@@ -308,25 +344,17 @@ onBeforeUnmount(() => window.removeEventListener('app-viewport-change', syncKeyb
   }
 
   .nav-item svg {
-    width: 26px;
-    height: 26px;
-    padding: 2px;
-    border-radius: 50%;
-  }
-
-  .nav-item.active svg {
-    color: white;
-    background: #0676df;
-    filter: none;
+    width: 24px;
+    height: 24px;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .nav-indicator, .nav-indicator::before, .nav-indicator::after, .nav-item { transition: none; }
-  .is-dragging .nav-indicator::before, .is-dragging .nav-indicator::after { transform: none; }
+  .nav-indicator, .nav-indicator::before, .nav-indicator::after, .nav-item, .nav-item :is(svg, span) { transition: none; }
+  .nav-item :is(svg, span) { transform: none; }
 }
 
 @media (prefers-reduced-transparency: reduce) {
-  .bottom-nav::before, .nav-indicator::before { background: var(--color-bg-elevated); }
+  .bottom-nav::before, .bottom-nav .nav-indicator::before { background: var(--color-bg-elevated); }
 }
 </style>
