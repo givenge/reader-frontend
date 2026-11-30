@@ -4,6 +4,7 @@ import { CONTINUOUS_PRUNE_IDLE_MS } from '../utils/readerScroll'
 import { useContinuousReading } from './useContinuousReading'
 
 afterEach(() => {
+  vi.useRealTimers()
   vi.unstubAllGlobals()
 })
 
@@ -14,6 +15,7 @@ function createContinuousReader(progress: number, hideReadChapters = false) {
     chapters: [{ title: '第一章', url: 'chapter-0' }],
     currentIndex: 0,
     chapterScrollProgress: progress,
+    content: '章节正文',
     fetchChapterContent: vi.fn().mockResolvedValue('章节正文'),
     setActiveChapterState,
     markChapterAsRead: vi.fn(),
@@ -42,32 +44,40 @@ function createContinuousReader(progress: number, hideReadChapters = false) {
     ref(container),
   )
 
-  return { reader, store, setActiveChapterState, persistProgress }
+  return { reader, store, setActiveChapterState, persistProgress, container }
 }
 
 describe('useContinuousReading progress initialization', () => {
-  it('preserves the loaded server progress when initializing a chapter', async () => {
-    const { reader, store, setActiveChapterState } = createContinuousReader(0.4321)
+  it('renders the loaded chapter without fetching again, scrolling to the top or overwriting progress', async () => {
+    const { reader, store, container } = createContinuousReader(0.4321)
+    await reader.syncContinuousToStoreState()
 
-    await reader.initializeContinuousChapters(0, false)
-
-    expect(setActiveChapterState).toHaveBeenCalledWith(0, '章节正文', 0.4321)
+    expect(reader.continuousChapters.value[0].content).toBe('章节正文')
+    expect(store.fetchChapterContent).not.toHaveBeenCalled()
+    expect(store.setActiveChapterState).not.toHaveBeenCalled()
+    expect(store.persistProgress).not.toHaveBeenCalled()
+    expect(container.scrollTo).not.toHaveBeenCalled()
     expect(store.chapterScrollProgress).toBe(0.4321)
-    expect(store.persistProgress).toHaveBeenCalledWith(0)
   })
 
-  it('does not persist a resume ratio before DOM position restoration completes', async () => {
-    const { reader, store, persistProgress } = createContinuousReader(0.4321)
-    Object.assign(store, {
-      chapterLoadIntent: 'resume',
-      positionRestorePending: true,
-      completeChapterLoadIntent: vi.fn(),
-    })
+  it('ignores a slow neighbour from a chapter list that has been replaced', async () => {
+    const { reader, store } = createContinuousReader(0.625)
+    store.chapters.push({ title: '第二章', url: 'chapter-1' })
+    let finishPrefetch!: (content: string) => void
+    store.fetchChapterContent.mockImplementationOnce(() => new Promise(resolve => { finishPrefetch = resolve }))
 
-    await reader.initializeContinuousChapters(0, false)
+    await reader.syncContinuousToStoreState()
+    expect(reader.continuousLoadingNext.value).toBe(true)
+    reader.clearContinuousChapters()
+    store.chapters = [{ title: '另一本书', url: 'new-0' }]
+    store.content = '另一本书的正文'
+    await reader.syncContinuousToStoreState()
+    finishPrefetch('旧书的第二章')
+    await Promise.resolve()
+    await Promise.resolve()
 
-    expect(store.chapterScrollProgress).toBe(0.4321)
-    expect(persistProgress).not.toHaveBeenCalled()
+    expect(reader.continuousChapters.value.map(chapter => chapter.content)).toEqual(['另一本书的正文'])
+    expect(store.persistProgress).not.toHaveBeenCalled()
   })
 
   it('starts at zero when an explicit chapter switch requests chapter start', async () => {

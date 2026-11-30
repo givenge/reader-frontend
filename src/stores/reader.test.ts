@@ -103,6 +103,47 @@ describe('reader local txt chapters', () => {
     expect(saveBookProgress).not.toHaveBeenCalled()
   })
 
+  it('preserves progress in the offline session while the chapter body is still loading', async () => {
+    const store = useReaderStore()
+    vi.mocked(getChapterList).mockResolvedValue([{ title: '已读章', url: 'chapter-0', index: 0 }])
+    let finishBody!: (content: string) => void
+    vi.mocked(getBookContent).mockImplementationOnce(() => new Promise(resolve => { finishBody = resolve }))
+    await store.loadBook({
+      name: '慢加载', author: '', bookUrl: 'local-txt:delay', origin: 'local-txt',
+      durChapterIndex: 0, durChapterPos: 6250,
+    })
+    const chapterLoad = store.loadChapter(0)
+    expect(store.getPersistedReaderSession()?.chapterScrollProgress).toBe(0.625)
+
+    finishBody('延迟到达的正文')
+    await chapterLoad
+    store.setChapterScrollProgress(0)
+    await store.flushProgressToServer(true)
+    expect(store.chapterScrollProgress).toBe(0.625)
+    expect(saveBookProgress).not.toHaveBeenCalled()
+    expect(store.positionRestorePending).toBe(true)
+  })
+
+  it('discards an older slow chapter when the reader has selected another', async () => {
+    const store = useReaderStore()
+    vi.mocked(getChapterList).mockResolvedValue([
+      { title: '原章', url: 'chapter-0', index: 0 }, { title: '新章', url: 'chapter-1', index: 1 },
+    ])
+    await store.loadBook({ name: '切章', author: '', bookUrl: 'local-txt:change', origin: 'local-txt' })
+    let finishFirst!: (content: string) => void
+    vi.mocked(getBookContent)
+      .mockImplementationOnce(() => new Promise(resolve => { finishFirst = resolve }))
+      .mockResolvedValueOnce('新章节正文')
+    const firstLoad = store.loadChapter(0)
+    await store.loadChapter(1, false, { intent: 'start' })
+    finishFirst('先前的章节')
+    await firstLoad
+
+    expect(store.content).toBe('新章节正文')
+    expect(store.chapterLoadIntent).toBe('start')
+    expect(store.currentIndex).toBe(1)
+  })
+
   it('explicitly starts at the saved chapter beginning without persisting progress before render', async () => {
     vi.mocked(getChapterList).mockResolvedValue([
       { title: '第一章', url: 'chapter-0', index: 0 },

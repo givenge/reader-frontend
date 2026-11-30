@@ -27,6 +27,7 @@ export function useContinuousReading(
   const continuousLoadingNext = ref(false)
   const continuousLoadingPrev = ref(false)
   const suppressContinuousSync = ref(false)
+  let chapterListVersion = 0
   let continuousStateSyncTimer: number | null = null
 
   function shouldHideChapter(index: number, keepIndex?: number) {
@@ -81,10 +82,10 @@ export function useContinuousReading(
     }
   }
 
-  async function buildContinuousChapter(index: number, forceRefresh = false) {
+  async function buildContinuousChapter(index: number, loadedContent?: string) {
     const chapter = store.chapters[index]
     if (!chapter) return null
-    const chapterContent = await store.fetchChapterContent(index, forceRefresh)
+    const chapterContent = loadedContent ?? await store.fetchChapterContent(index)
     if (chapterContent == null) return null
     return {
       index,
@@ -129,30 +130,25 @@ export function useContinuousReading(
   ) {
     if (!isContinuousMode.value || !store.chapters[targetIndex]) return
 
-    const current = await buildContinuousChapter(targetIndex)
-    if (!current) return
+    const version = ++chapterListVersion
+    const activeContent = targetIndex === store.currentIndex ? store.content : undefined
+    const current = await buildContinuousChapter(targetIndex, activeContent)
+    if (!current || version !== chapterListVersion) return
 
     continuousChapters.value = [current]
-    const activeProgress = typeof progress === 'number' ? progress : store.chapterScrollProgress
-    setContinuousActiveChapter(targetIndex, current.content, activeProgress)
+    continuousLoadingNext.value = false
+    continuousLoadingPrev.value = false
+    if (progress !== undefined || targetIndex !== store.currentIndex) {
+      setContinuousActiveChapter(targetIndex, current.content, progress ?? 0)
+      await nextTick()
+      if (version !== chapterListVersion) return
+      scrollToContinuousChapter(targetIndex, smooth && store.chapterLoadIntent !== 'start')
+      if (store.chapterLoadIntent === 'start') store.completeChapterLoadIntent('start')
+    }
 
-    await nextTick()
-    // An explicit chapter start scrolls instantly so the DOM is at the top before the
-    // load intent is released (and the position saved); resume keeps the smooth scroll.
-    scrollToContinuousChapter(targetIndex, smooth && store.chapterLoadIntent !== 'start')
-    if (store.chapterLoadIntent === 'start') store.completeChapterLoadIntent('start')
-
-    const nextIndex = hideReadChaptersMode.value
-      ? findNextVisibleIndex(targetIndex + 1, targetIndex)
-      : targetIndex + 1
-    if (nextIndex < 0) return
-
-    void (async () => {
-      const next = await buildContinuousChapter(nextIndex)
-      if (!next) return
-      if (continuousChapters.value.some((chapter) => chapter.index === next.index)) return
-      continuousChapters.value = [...continuousChapters.value, next]
-    })()
+    // The active chapter is already in the store. Prefetching its neighbour must
+    // never scroll it back to the top or write progress during restoration.
+    void loadContinuousNext().catch(() => undefined)
   }
 
   async function syncContinuousToStoreState() {
@@ -175,16 +171,17 @@ export function useContinuousReading(
     if (continuousLoadingNext.value || !continuousChapters.value.length) return
     const last = continuousChapters.value[continuousChapters.value.length - 1]
     const nextIndex = hideReadChaptersMode.value ? findNextVisibleIndex(last.index + 1, store.currentIndex) : last.index + 1
-    if (nextIndex >= store.chapters.length) return
+    if (nextIndex < 0 || nextIndex >= store.chapters.length) return
 
+    const version = chapterListVersion
     continuousLoadingNext.value = true
     try {
       const next = await buildContinuousChapter(nextIndex)
-      if (next && !getContinuousChapter(next.index)) {
+      if (version === chapterListVersion && next && !getContinuousChapter(next.index)) {
         continuousChapters.value = [...continuousChapters.value, next]
       }
     } finally {
-      continuousLoadingNext.value = false
+      if (version === chapterListVersion) continuousLoadingNext.value = false
     }
   }
 
@@ -199,10 +196,11 @@ export function useContinuousReading(
     const previousHeight = container?.scrollHeight || 0
     const previousTop = container?.scrollTop || 0
 
+    const version = chapterListVersion
     continuousLoadingPrev.value = true
     try {
       const prev = await buildContinuousChapter(prevIndex)
-      if (prev && !getContinuousChapter(prev.index)) {
+      if (version === chapterListVersion && prev && !getContinuousChapter(prev.index)) {
         continuousChapters.value = [prev, ...continuousChapters.value]
         await nextTick()
         if (container) {
@@ -211,7 +209,7 @@ export function useContinuousReading(
         }
       }
     } finally {
-      continuousLoadingPrev.value = false
+      if (version === chapterListVersion) continuousLoadingPrev.value = false
     }
   }
 
@@ -252,11 +250,13 @@ export function useContinuousReading(
   }
 
   function clearContinuousChapters() {
+    chapterListVersion++
     debouncedPruneReadChapters.cancel()
     continuousChapters.value = []
   }
 
   function disposeContinuousReading() {
+    chapterListVersion++
     debouncedPruneReadChapters.cancel()
     if (continuousStateSyncTimer) {
       clearTimeout(continuousStateSyncTimer)

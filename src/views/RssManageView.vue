@@ -528,8 +528,7 @@ watch(() => store.sources, pruneSelection)
 
 <style scoped>
 .rss-manage-view {
-  height: calc(var(--app-height, 100dvh) - var(--header-height) - 104px - var(--safe-area-top) - var(--safe-area-bottom));
-  min-height: calc(var(--app-height, 100dvh) - var(--header-height) - 104px - var(--safe-area-top) - var(--safe-area-bottom));
+  height: 100%;
   box-sizing: border-box;
   padding: 24px;
   display: flex;
@@ -641,7 +640,7 @@ watch(() => store.sources, pruneSelection)
 .rss-editor {
   min-height: 0;
   overflow: auto;
-  padding: 16px;
+  padding: 16px 16px var(--bottom-nav-clearance);
   box-sizing: border-box;
 }
 
@@ -888,6 +887,7 @@ watch(() => store.sources, pruneSelection)
 
   .rss-sources {
     max-height: 32dvh;
+    padding-bottom: 16px;
   }
 
   .remote-import-group {

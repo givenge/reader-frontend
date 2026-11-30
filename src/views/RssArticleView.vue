@@ -100,8 +100,7 @@ function formatRelativeTime(value?: string) {
 
 <style scoped>
 .rss-article-view {
-  height: calc(var(--app-height, 100dvh) - var(--header-height) - 104px - var(--safe-area-top) - var(--safe-area-bottom));
-  min-height: calc(var(--app-height, 100dvh) - var(--header-height) - 104px - var(--safe-area-top) - var(--safe-area-bottom));
+  height: 100%;
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
@@ -154,6 +153,7 @@ function formatRelativeTime(value?: string) {
   flex: 1;
   min-height: 0;
   overflow: auto;
+  padding-bottom: var(--bottom-nav-clearance);
 }
 
 .back-icon-btn {

@@ -226,8 +226,7 @@ async function handleOpenArticle(article: RssArticle & { variable?: string }) {
 
 <style scoped>
 .rss-view {
-  height: calc(var(--app-height, 100dvh) - var(--header-height) - 104px - var(--safe-area-top) - var(--safe-area-bottom));
-  min-height: calc(var(--app-height, 100dvh) - var(--header-height) - 104px - var(--safe-area-top) - var(--safe-area-bottom));
+  height: 100%;
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
@@ -406,6 +405,7 @@ async function handleOpenArticle(article: RssArticle & { variable?: string }) {
   min-height: 0;
   height: 100%;
   overflow: auto;
+  padding-bottom: var(--bottom-nav-clearance);
   -webkit-overflow-scrolling: touch;
   overscroll-behavior: contain;
 }
@@ -558,8 +558,6 @@ async function handleOpenArticle(article: RssArticle & { variable?: string }) {
 
 @media (max-width: 960px) {
   .rss-view {
-    height: calc(var(--app-height, 100dvh) - var(--header-height) - 104px - var(--safe-area-top) - var(--safe-area-bottom));
-    min-height: calc(var(--app-height, 100dvh) - var(--header-height) - 104px - var(--safe-area-top) - var(--safe-area-bottom));
     padding: 6px;
     gap: 4px;
     overflow: hidden;

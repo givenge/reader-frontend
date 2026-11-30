@@ -298,7 +298,7 @@ defineEmits<{
   height: 100%;
   min-height: 0;
   overflow: auto;
-  padding: 0 var(--space-6);
+  padding: 0 var(--space-6) var(--bottom-nav-clearance);
 }
 
 .search-header {
@@ -425,7 +425,7 @@ defineEmits<{
 
 @media (max-width: 720px) {
   .search-results {
-    padding: 0 var(--space-4);
+    padding-inline: var(--space-4);
   }
 
   .search-header {

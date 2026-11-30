@@ -115,6 +115,10 @@
       :class="{ 'horizontal-page-mode': isHorizontalPageMode }"
       ref="scrollContainerRef"
       @scroll="handleScroll"
+      @load.capture="restorePendingPosition"
+      @error.capture="restorePendingPosition"
+      @pointerdown="clearRestoreStabilizers"
+      @wheel.passive="clearRestoreStabilizers"
       @mousedown="stopAutoScroll"
       @touchstart="handleTouchStart"
       @touchmove="handleTouchMove"
@@ -358,23 +362,25 @@ const isMobile = computed(() => shouldUseMobileReaderLayout(config.value.pageMod
 let speechTimerTicker: number | null = null
 let suppressNextTapUntil = 0
 let readingStatsTicker: number | null = null
-let restorePositionTimer: number | null = null
 let persistPositionTimer: number | null = null
 const pendingRestorePosition = ref<SavedReadingPosition | null>(null)
-let pendingRestoreAttempts = 0
 let suppressPositionSaveUntil = 0
 let suppressContinuousScrollSyncUntil = 0
 let suppressContinuousAutoLoadUntil = 0
 const restoreStabilizeTimers: number[] = []
+const canSavePosition = computed(() =>
+  !!store.content && !store.loading && !store.chaptersLoading &&
+  !store.positionRestorePending && !pendingRestorePosition.value,
+)
 const serverProgressAutoSaveScheduler = createReaderProgressAutoSaveScheduler({
   intervalMs: SERVER_PROGRESS_AUTOSAVE_MS,
-  flush: () => store.flushProgressToServer(),
+  flush: () => canSavePosition.value ? store.flushProgressToServer() : undefined,
 })
 const readerProgressExitSaver = createReaderProgressExitSaver({
   disposeAutoSave: () => serverProgressAutoSaveScheduler.dispose(),
   savePosition: () => saveReadingPosition({ force: true }),
-  flushToServer: () => pendingRestorePosition.value ? undefined : store.flushProgressToServer(true),
-  flushToServerKeepalive: () => pendingRestorePosition.value ? undefined : store.flushProgressToServerKeepalive(true),
+  flushToServer: () => canSavePosition.value ? store.flushProgressToServer(true) : undefined,
+  flushToServerKeepalive: () => canSavePosition.value ? store.flushProgressToServerKeepalive(true) : undefined,
 })
 const isContinuousMode = computed(() =>
   config.value.readMethod === '上下滚动' || config.value.readMethod === '上下滚动2',
@@ -487,7 +493,7 @@ function checkMedia() {
 function handleViewportChange() {
   syncViewportSize()
   checkMedia()
-  scheduleRestoreReadingPosition()
+  void nextTick(restorePendingPosition)
 }
 
 const currentFontFamily = computed(() => {
@@ -639,7 +645,6 @@ const {
   continuousChapters,
   continuousLoadingNext,
   continuousLoadingPrev,
-  suppressContinuousSync,
   syncContinuousChapterHtml,
   getContinuousChapter,
   setContinuousActiveChapter,
@@ -659,6 +664,7 @@ const {
 )
 
 function syncHorizontalPageState() {
+  if (!canSavePosition.value) return
   const maxPage = Math.max(0, horizontalPages.value.length - 1)
   const progress = maxPage <= 0 ? 1 : horizontalPageIndex.value / maxPage
   store.setChapterScrollProgress(progress)
@@ -779,14 +785,9 @@ async function nextChapter() {
 
 function clearPendingPositionRestore() {
   pendingRestorePosition.value = null
-  pendingRestoreAttempts = 0
   if (persistPositionTimer) {
     clearTimeout(persistPositionTimer)
     persistPositionTimer = null
-  }
-  if (restorePositionTimer) {
-    clearTimeout(restorePositionTimer)
-    restorePositionTimer = null
   }
   clearRestoreStabilizers()
   suppressPositionSaveUntil = Date.now() + 500
@@ -814,7 +815,16 @@ async function jumpFromCatalog(targetIndex: number) {
 async function rebuildContinuousAtChapter(targetIndex: number, intent?: 'start') {
   suppressContinuousScrollSyncUntil = Date.now() + 500
   suppressContinuousAutoLoadUntil = Date.now() + 500
-  if (intent === 'start') store.beginChapterLoadIntent('start')
+  if (store.loading) {
+    // Supersede the in-flight foreground request when the user jumps during startup.
+    const book = store.book
+    await store.loadChapter(targetIndex, false, { intent: 'start' })
+    if (store.book !== book || store.currentIndex !== targetIndex || store.chapterLoadIntent !== 'start') return
+  }
+  if (intent === 'start' || pendingRestorePosition.value || store.positionRestorePending) {
+    clearPendingPositionRestore()
+    store.beginChapterLoadIntent('start')
+  }
   await initializeContinuousChapters(targetIndex, true, 0)
 }
 
@@ -852,73 +862,24 @@ function buildServerSavedPosition(): SavedReadingPosition | null {
 
 function loadSavedReadingPosition() {
   const key = getPositionStorageKey()
-  if (store.chapterLoadIntent === 'start') {
-    clearPendingPositionRestore()
-    debugPositionLog('skip saved position: explicit chapter start', { currentIndex: store.currentIndex })
-    return
-  }
-  // Drop any position left over from a previous chapter before selecting again.
-  pendingRestorePosition.value = null
-  pendingRestoreAttempts = 0
-  if (!key) {
-    store.completeChapterLoadIntent()
-    debugPositionLog('skip load: no storage key')
-    return
-  }
+  if (!key) return
+  let localSaved: SavedReadingPosition | null = null
   try {
     const raw = localStorage.getItem(key)
-    const localSaved = raw ? JSON.parse(raw) as SavedReadingPosition : null
-    const serverSaved = buildServerSavedPosition()
+    if (raw) localSaved = JSON.parse(raw)
+  } catch { /* The server position is still available. */ }
 
-    const { position: selected, source } = selectSavedReadingPosition(
-      localSaved,
-      serverSaved,
-      store.currentIndex,
-    )
-
-    if (!selected) {
-      store.completeChapterLoadIntent()
-      clearRestoreStabilizers()
-      debugPositionLog(raw ? 'ignored saved position' : 'no saved position', {
-        key,
-        currentIndex: store.currentIndex,
-        localSaved,
-        serverSaved,
-      })
-      return
-    }
-
-    pendingRestorePosition.value = selected
-    pendingRestoreAttempts = 0
-    clearRestoreStabilizers()
-    suppressPositionSaveUntil = Date.now() + 2500
-    debugPositionLog('loaded saved position', {
-      key,
-      saved: selected,
-      source,
-      localSaved,
-      serverSaved,
-      currentIndex: store.currentIndex,
-      accepted: !!pendingRestorePosition.value,
-    })
-  } catch {
-    pendingRestorePosition.value = null
-    pendingRestoreAttempts = 0
-    clearRestoreStabilizers()
-    store.completeChapterLoadIntent()
-    debugPositionLog('failed to parse saved position', { key })
-    return
-  }
-  // A selected position must be applied by the restore scheduler: the intent gate
-  // stays closed from here until the DOM has actually been scrolled to it.
-  scheduleRestoreReadingPosition()
+  pendingRestorePosition.value = selectSavedReadingPosition(
+    localSaved, buildServerSavedPosition(), store.currentIndex,
+  ).position
+  if (!pendingRestorePosition.value) store.completeChapterLoadIntent('resume')
 }
 
 function saveReadingPosition(options: { force?: boolean } = {}) {
   const key = getPositionStorageKey()
   const container = scrollContainerRef.value
   const suppressed = !options.force && Date.now() < suppressPositionSaveUntil
-  if (!key || !container || store.loading || !store.book || suppressed) {
+  if (!key || !container || !canSavePosition.value || suppressed) {
     debugPositionLog('skip save', {
       key,
       hasContainer: !!container,
@@ -927,11 +888,6 @@ function saveReadingPosition(options: { force?: boolean } = {}) {
       suppressed,
       currentIndex: store.currentIndex,
     })
-    return
-  }
-
-  if (pendingRestorePosition.value) {
-    debugPositionLog('skip save while restoring position', { pending: pendingRestorePosition.value })
     return
   }
 
@@ -989,10 +945,6 @@ function scheduleSaveReadingPosition() {
   }, 120)
 }
 
-function restoreReadingPosition() {
-  return restoreReadingPositionInternal(pendingRestorePosition.value, true)
-}
-
 function clearRestoreStabilizers() {
   while (restoreStabilizeTimers.length) {
     const timer = restoreStabilizeTimers.pop()
@@ -1016,174 +968,59 @@ function scheduleRestoreStabilization(saved: SavedReadingPosition) {
 
 function restoreReadingPositionInternal(saved: SavedReadingPosition | null, finalize: boolean) {
   const container = scrollContainerRef.value
-  if (!saved || !container || saved.chapterIndex !== store.currentIndex) {
-    debugPositionLog('restore aborted', {
-      hasSaved: !!saved,
-      hasContainer: !!container,
-      savedChapterIndex: saved?.chapterIndex,
-      currentIndex: store.currentIndex,
-    })
-    return false
-  }
+  if (!saved || !container?.clientHeight || !store.content || store.loading || store.chaptersLoading ||
+      saved.chapterIndex !== store.currentIndex) return
 
+  const progress = Math.max(0, Math.min(1, saved.progress || 0))
   if (isHorizontalPageMode.value) {
-    if (store.loading || container.scrollWidth <= container.clientWidth + 4) {
-      debugPositionLog('restore waiting: horizontal content not ready', {
-        saved,
-        loading: store.loading,
-        scrollWidth: container.scrollWidth,
-        clientWidth: container.clientWidth,
-      })
-      return false
-    }
-    const maxScroll = Math.max(0, container.scrollWidth - container.clientWidth)
-    container.scrollTo({ left: maxScroll * Math.max(0, Math.min(1, saved.progress || 0)), behavior: 'auto' })
-    if (finalize) {
-      pendingRestorePosition.value = null
-      pendingRestoreAttempts = 0
-    }
-    debugPositionLog('restored horizontal position', { saved, maxScroll })
-    return true
-  }
-
-  const anchorOffset = container.clientHeight * (isContinuousMode.value ? CONTINUOUS_POSITION_ANCHOR_RATIO : 0.3)
-  let targetTop = 0
-
-  if (isContinuousMode.value) {
-    if (store.loading || !continuousChapters.value.length) {
-      debugPositionLog('restore waiting: continuous content not ready', {
-        saved,
-        loading: store.loading,
-        continuousCount: continuousChapters.value.length,
-      })
-      return false
-    }
-    const section = container.querySelector(`.continuous-chapter[data-chapter-index="${saved.chapterIndex}"]`) as HTMLElement | null
-    if (!section) {
-      debugPositionLog('restore failed: section not found', {
-        saved,
-        availableSections: Array.from(container.querySelectorAll('.continuous-chapter')).map((el) => (el as HTMLElement).dataset.chapterIndex),
-      })
-      return false
-    }
-    const paragraphs = Array.from(section.querySelectorAll('.chapter-text p')) as HTMLElement[]
-    if (typeof saved.paragraphIndex === 'number' && !paragraphs.length) {
-      debugPositionLog('restore waiting: continuous paragraphs not ready', {
-        saved,
-        sectionIndex: saved.chapterIndex,
-      })
-      return false
-    }
-    if (paragraphs.length && typeof saved.paragraphIndex === 'number') {
-      const paragraph = paragraphs[Math.max(0, Math.min(paragraphs.length - 1, saved.paragraphIndex))]
-      const top = paragraph.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop
-      const paragraphProgress = Math.max(0, Math.min(1, saved.paragraphProgress || 0))
-      targetTop = Math.max(section.offsetTop, top + paragraph.offsetHeight * paragraphProgress - anchorOffset)
-    } else {
-      const nextSection = section.nextElementSibling as HTMLElement | null
-      const sectionHeight = Math.max(1, (nextSection ? nextSection.offsetTop : container.scrollHeight) - section.offsetTop)
-      if ((saved.progress || 0) > 0 && sectionHeight <= Math.max(1, container.clientHeight * 0.25)) {
-        debugPositionLog('restore waiting: continuous section height not ready', {
-          saved,
-          sectionHeight,
-          clientHeight: container.clientHeight,
-        })
-        return false
-      }
-      targetTop = Math.max(
-        section.offsetTop,
-        section.offsetTop + sectionHeight * Math.max(0, Math.min(1, saved.progress || 0)),
-      )
-    }
+    if (!horizontalPages.value.length || !chapterTextRef.value) return
+    horizontalPageIndex.value = Math.round(progress * (horizontalPages.value.length - 1))
+    updateHorizontalEndState()
   } else {
-    const paragraphs = Array.from(chapterTextRef.value?.querySelectorAll('p') || []) as HTMLElement[]
-    if (store.loading || !chapterTextRef.value) {
-      debugPositionLog('restore waiting: chapter content not ready', {
-        saved,
-        loading: store.loading,
-        hasChapterText: !!chapterTextRef.value,
-      })
-      return false
-    }
-    if (typeof saved.paragraphIndex === 'number' && !paragraphs.length) {
-      debugPositionLog('restore waiting: chapter paragraphs not ready', {
-        saved,
-      })
-      return false
-    }
-    const hasParagraphAnchor = paragraphs.length > 0 && typeof saved.paragraphIndex === 'number'
-    const maxScroll = Math.max(0, container.scrollHeight - container.clientHeight)
-    if (!hasParagraphAnchor && (saved.progress || 0) > 0 && maxScroll <= 4) {
-      debugPositionLog('restore waiting: max scroll not ready', {
-        saved,
-        scrollHeight: container.scrollHeight,
-        clientHeight: container.clientHeight,
-        maxScroll,
-      })
-      return false
-    }
-    const paragraph = hasParagraphAnchor
-      ? paragraphs[Math.max(0, Math.min(paragraphs.length - 1, saved.paragraphIndex!))]
+    const continuous = isContinuousMode.value
+    const section = continuous
+      ? container.querySelector<HTMLElement>(`.continuous-chapter[data-chapter-index="${saved.chapterIndex}"]`)
+      : chapterTextRef.value
+    if (!section) return
+
+    // An EPUB image without intrinsic dimensions can change every following paragraph's offset.
+    if ((progress > 0 || saved.paragraphIndex !== undefined) && Array.from(section.querySelectorAll('img')).some(
+      img => !img.complete && img.loading !== 'lazy' && !(img.hasAttribute('height') && img.hasAttribute('width')),
+    )) return
+    const anchorOffset = container.clientHeight * (continuous ? CONTINUOUS_POSITION_ANCHOR_RATIO : 0.3)
+    const paragraphs = section.querySelectorAll<HTMLElement>(continuous ? '.chapter-text p' : 'p')
+    const paragraph = typeof saved.paragraphIndex === 'number' && paragraphs.length
+      ? paragraphs[Math.max(0, Math.min(paragraphs.length - 1, saved.paragraphIndex))]
       : undefined
-    targetTop = restoreChapterReadingPosition(
-      container,
-      saved,
-      anchorOffset,
-      paragraph,
-      container.getBoundingClientRect().top,
-    )
+
+    if (continuous) {
+      const nextSection = section.nextElementSibling as HTMLElement | null
+      const sectionHeight = (nextSection?.offsetTop ?? container.scrollHeight) - section.offsetTop
+      const targetTop = paragraph
+        ? paragraph.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop
+          + paragraph.offsetHeight * Math.max(0, Math.min(1, saved.paragraphProgress || 0)) - anchorOffset
+        : section.offsetTop + sectionHeight * progress
+      if (continuousLoadingNext.value && targetTop > container.scrollHeight - container.clientHeight) return
+      container.scrollTo({ top: Math.max(section.offsetTop, targetTop), behavior: 'auto' })
+    } else {
+      restoreChapterReadingPosition(container, saved, anchorOffset, paragraph, container.getBoundingClientRect().top)
+    }
   }
 
-  container.scrollTo({ top: Math.max(0, targetTop), behavior: 'auto' })
   if (finalize) {
     pendingRestorePosition.value = null
-    pendingRestoreAttempts = 0
     store.completeChapterLoadIntent('resume')
+    store.setChapterScrollProgress(progress)
     const suppressMs = isContinuousMode.value && isIosWebkit.value ? 1600 : 500
     suppressContinuousScrollSyncUntil = Date.now() + suppressMs
     suppressContinuousAutoLoadUntil = Date.now() + suppressMs
     scheduleRestoreStabilization(saved)
   }
   suppressPositionSaveUntil = Date.now() + 400
-  debugPositionLog('restored vertical position', {
-    saved,
-    targetTop,
-    isContinuous: isContinuousMode.value,
-    finalize,
-  })
-  return true
 }
 
-function scheduleRestoreReadingPosition() {
-  if (restorePositionTimer) clearTimeout(restorePositionTimer)
-  debugPositionLog('schedule restore', {
-    attempts: pendingRestoreAttempts,
-    hasPending: !!pendingRestorePosition.value,
-    currentIndex: store.currentIndex,
-  })
-  restorePositionTimer = window.setTimeout(() => {
-    void nextTick(() => {
-      const restored = restoreReadingPosition()
-      if (!restored && pendingRestorePosition.value && pendingRestoreAttempts < 12) {
-        pendingRestoreAttempts += 1
-        debugPositionLog('restore retry', {
-          attempts: pendingRestoreAttempts,
-          pending: pendingRestorePosition.value,
-          currentIndex: store.currentIndex,
-        })
-        scheduleRestoreReadingPosition()
-      } else if (!restored) {
-        debugPositionLog('restore gave up', {
-          attempts: pendingRestoreAttempts,
-          pending: pendingRestorePosition.value,
-          currentIndex: store.currentIndex,
-        })
-        pendingRestorePosition.value = null
-        pendingRestoreAttempts = 0
-        store.completeChapterLoadIntent('resume')
-      }
-    })
-  }, pendingRestoreAttempts === 0 ? 0 : 80)
+function restorePendingPosition() {
+  restoreReadingPositionInternal(pendingRestorePosition.value, true)
 }
 
 const {
@@ -1352,6 +1189,7 @@ function clickZoneAction(zone: 'prev' | 'menu' | 'next') {
 
 function handleScroll() {
   hideSelectionMenu()
+  if (!canSavePosition.value) return
   const container = scrollContainerRef.value
   if (container && isContinuousMode.value && continuousChapters.value.length) {
     if (hideReadChaptersMode.value) schedulePruneReadChapters()
@@ -1526,6 +1364,7 @@ function openCachePanel() {
 
 // Keyboard shortcuts
 function handleKeydown(e: KeyboardEvent) {
+  clearRestoreStabilizers()
   const activeElement = document.activeElement as HTMLElement | null
   const tagName = activeElement?.tagName?.toLowerCase()
   if (tagName === 'input' || tagName === 'textarea' || tagName === 'select' || activeElement?.isContentEditable) {
@@ -1741,15 +1580,15 @@ onMounted(async () => {
   readingStatsTicker = window.setInterval(() => {
     void readingStatsStore.flushReadingStats()
   }, READING_STATS_AUTOSAVE_MS)
-  if (!store.book) {
+  if (!store.book && !store.chaptersLoading) {
     const restored = await store.restorePersistedSession()
-    if (!restored) {
+    if (!scrollContainerRef.value) return
+    if (!restored && !store.loading && !store.content) {
       router.replace('/')
       return
     }
-    appStore.showToast('已恢复最近阅读的离线章节', 'success')
+    if (restored) appStore.showToast('已恢复最近阅读的离线章节', 'success')
   }
-  loadSavedReadingPosition()
   window.addEventListener('keydown', handleKeydown)
   document.addEventListener('fullscreenchange', handleFullscreenChange)
   document.addEventListener('webkitfullscreenchange', handleFullscreenChange)
@@ -1775,12 +1614,6 @@ onMounted(async () => {
     store.fetchReplaceRules(),
   ])
   scheduleRefreshOfflineCacheState()
-  updateHorizontalMetrics()
-  await rebuildHorizontalPages()
-  if (isContinuousMode.value) {
-    await initializeContinuousChapters(store.currentIndex, false)
-  }
-  scheduleRestoreReadingPosition()
 })
 
 onUnmounted(() => {
@@ -1799,7 +1632,6 @@ onUnmounted(() => {
     window.removeEventListener('beforeunload', handleBeforeUnload)
     document.removeEventListener('visibilitychange', handleVisibilityChange)
   if (speechTimerTicker) clearInterval(speechTimerTicker)
-  if (restorePositionTimer) clearTimeout(restorePositionTimer)
   if (persistPositionTimer) clearTimeout(persistPositionTimer)
   if (refreshOfflineCacheStateTimer) clearTimeout(refreshOfflineCacheStateTimer)
   clearRestoreStabilizers()
@@ -1824,10 +1656,8 @@ watch(() => config.value.autoPageMode, () => {
 
 watch(() => config.value.readMethod, async () => {
   clearSelectionState()
-  if (isContinuousMode.value) {
-    await initializeContinuousChapters(store.currentIndex, false)
-  } else {
-    clearContinuousChapters()
+  clearContinuousChapters()
+  if (!isContinuousMode.value) {
     await nextTick()
     if (scrollContainerRef.value) {
       scrollContainerRef.value.scrollTo({ top: 0, left: 0, behavior: 'auto' })
@@ -1838,37 +1668,20 @@ watch(() => config.value.readMethod, async () => {
   }
   await rebuildHorizontalPages()
   updateHorizontalEndState()
-  scheduleRestoreReadingPosition()
 })
-
-watch(() => store.currentIndex, () => {
-  if (!isHorizontalPageMode.value) return
-  resetHorizontalPagePosition()
-  rebuildHorizontalPages()
-  updateHorizontalEndState()
-})
-watch(() => store.chapterLoadIntent, (intent) => {
-  if (intent === 'start') {
-    clearPendingPositionRestore()
-  }
-})
-
-
 
 watch(
-  [() => store.content, () => config.value.fontSize, () => config.value.fontWeight, () => config.value.lineHeight, () => config.value.paragraphSpacing, () => config.value.firstLineIndent, showSearch, searchQuery],
+  [() => store.currentIndex, () => store.content, () => config.value.fontSize, () => config.value.fontWeight, () => config.value.lineHeight, () => config.value.paragraphSpacing, () => config.value.firstLineIndent, showSearch, searchQuery],
   () => {
     if (isHorizontalPageMode.value) {
+      horizontalPages.value = []
       horizontalPageIndex.value = 0
-      rebuildHorizontalPages()
+      void rebuildHorizontalPages()
     }
   },
 )
 
-watch(() => store.currentIndex, async () => {
-  pendingRestorePosition.value = null
-  pendingRestoreAttempts = 0
-  clearRestoreStabilizers()
+watch(() => store.currentIndex, () => {
   resetAutoParagraphIndex()
   if (!store.isSpeaking) {
     clearReadingClass()
@@ -1879,48 +1692,46 @@ watch(() => store.currentIndex, async () => {
   if (!isContinuousMode.value && config.value.enablePreload) {
     store.preloadAroundChapter(store.currentIndex)
   }
-  if (isContinuousMode.value && !suppressContinuousSync.value) {
-    await syncContinuousToStoreState()
-  }
   scheduleRefreshOfflineCacheState()
-  scheduleRestoreReadingPosition()
 })
 
 watch(
-  [() => store.chapters.length, () => store.chaptersLoading, () => store.loading, isContinuousMode],
-  async ([chapterCount, chaptersLoading, loadingNow, continuousMode]) => {
-    if (!continuousMode || !chapterCount || chaptersLoading || loadingNow || continuousChapters.value.length) return
-    await initializeContinuousChapters(store.currentIndex, false)
-    scheduleRestoreReadingPosition()
+  [() => store.book, () => store.currentIndex, () => store.chapterLoadIntent],
+  ([book, index, intent], [previousBook, previousIndex]) => {
+    if (book !== previousBook) {
+      clearContinuousChapters()
+      scheduleRefreshOfflineCacheState()
+    }
+    if (book !== previousBook || index !== previousIndex || intent === 'start') clearPendingPositionRestore()
+    if (book && intent !== 'start' &&
+        (book !== previousBook || (intent === 'resume' && store.positionRestorePending && !pendingRestorePosition.value))) {
+      loadSavedReadingPosition()
+    }
   },
   { immediate: true },
 )
 
+watch(
+  [() => store.content, () => store.currentIndex, () => store.loading, () => store.chaptersLoading, () => config.value.readMethod],
+  () => {
+    if (store.content && !store.chaptersLoading) void syncContinuousToStoreState()
+  },
+  { immediate: true },
+)
+
+// Vue has patched the chapter HTML or completed page layout before each attempt.
+// Keep the selected position until its chapter can actually be placed on screen.
+watch(
+  [pendingRestorePosition, scrollContainerRef, chapterTextRef, () => store.loading, () => store.chaptersLoading,
+    () => store.content, isContinuousMode, horizontalPages, continuousChapters, continuousLoadingNext],
+  restorePendingPosition,
+  { flush: 'post' },
+)
+
 watch(() => store.content, () => {
   resetAutoParagraphIndex()
-  if (isContinuousMode.value) {
-    const current = getContinuousChapter(store.currentIndex)
-    if (current) {
-      current.content = store.content
-      current.html = renderChapterHtml(store.content)
-    } else if (store.content) {
-      void initializeContinuousChapters(store.currentIndex, false)
-    }
-  }
   handleContentChanged()
   handleContentUpdated()
-  scheduleRefreshOfflineCacheState()
-  scheduleRestoreReadingPosition()
-})
-
-watch(() => store.loading, (loading) => {
-  if (!loading && pendingRestorePosition.value) {
-    scheduleRestoreReadingPosition()
-  }
-})
-
-watch(() => store.book?.bookUrl, () => {
-  loadSavedReadingPosition()
   scheduleRefreshOfflineCacheState()
 })
 

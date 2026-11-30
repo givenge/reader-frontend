@@ -189,6 +189,7 @@ async function handleClearRecent() {
   flex: 1;
   min-height: 0;
   overflow: auto;
+  padding-bottom: var(--bottom-nav-clearance);
 }
 
 .recent-search-row {

@@ -1253,7 +1253,7 @@ function cloneServerModelConfig(config: AiServerModelConfig): AiServerModelConfi
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 14px 0 28px;
+  padding: 14px 0 var(--bottom-nav-clearance);
   scrollbar-width: none;
 }
 

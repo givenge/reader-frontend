@@ -218,7 +218,7 @@ async function handleAddToShelf(book: Book | SearchBook) {
 }
 
 .categories-scroll {
-  padding: 12px;
+  padding: 12px 12px var(--bottom-nav-clearance);
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -252,7 +252,7 @@ async function handleAddToShelf(book: Book | SearchBook) {
   flex: 1;
   min-height: 0;
   overflow: auto;
-  padding: 24px;
+  padding: 24px 24px var(--bottom-nav-clearance);
   position: relative;
 }
 
@@ -328,7 +328,7 @@ async function handleAddToShelf(book: Book | SearchBook) {
   }
 
   .content-panel {
-    padding: 16px;
+    padding: 16px 16px var(--bottom-nav-clearance);
   }
 }
 </style>

@@ -88,7 +88,12 @@ body {
 }
 
 .app-main.with-bottom-nav {
-  padding-bottom: calc(104px + var(--safe-area-bottom));
-  height: calc(var(--app-height, 100dvh) - var(--header-height) - var(--safe-area-top));
+  --bottom-nav-clearance: calc(104px + var(--safe-area-bottom));
+}
+
+@media (max-width: 640px) {
+  .app-main.with-bottom-nav {
+    --bottom-nav-clearance: calc(84px + var(--safe-area-bottom));
+  }
 }
 </style>

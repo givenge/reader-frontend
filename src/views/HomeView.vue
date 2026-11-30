@@ -473,7 +473,7 @@ async function handleRefreshBooks() {
   flex: 1;
   min-height: 0;
   overflow: auto;
-  padding-bottom: calc(104px + var(--space-6));
+  padding-bottom: var(--bottom-nav-clearance);
   scrollbar-width: none;
   -ms-overflow-style: none;
 }
@@ -482,9 +482,13 @@ async function handleRefreshBooks() {
   display: none;
 }
 
+.shelf-grid-wrapper:has(+ .batch-toolbar) {
+  padding-bottom: calc(var(--bottom-nav-clearance) + 64px);
+}
+
 .batch-toolbar {
   position: fixed;
-  bottom: calc(104px + var(--space-4));
+  bottom: var(--bottom-nav-clearance);
   left: 50%;
   transform: translateX(-50%);
   background: var(--color-bg-elevated);
@@ -610,7 +614,6 @@ async function handleRefreshBooks() {
 
   .batch-toolbar {
     width: calc(100% - var(--space-8));
-    bottom: calc(104px + var(--space-3));
     gap: var(--space-4);
     justify-content: space-between;
   }
