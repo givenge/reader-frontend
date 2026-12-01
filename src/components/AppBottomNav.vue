@@ -175,7 +175,6 @@ onBeforeUnmount(() => window.removeEventListener('app-viewport-change', syncKeyb
   --glass-tint: rgb(255 255 255 / 18%);
   --glass-edge: rgb(32 30 27 / 17%);
   --glass-glint: rgb(255 255 255 / 88%);
-  --lens-tint: rgb(72 65 55 / 8%);
   --nav-selected: color-mix(in srgb, var(--color-primary-dark) 85%, var(--color-text));
   --ink-halo: rgb(255 255 255 / 98%);
   position: relative;
@@ -187,7 +186,6 @@ onBeforeUnmount(() => window.removeEventListener('app-viewport-change', syncKeyb
   --glass-tint: rgb(20 20 20 / 20%);
   --glass-edge: rgb(248 245 240 / 18%);
   --glass-glint: rgb(255 253 249 / 55%);
-  --lens-tint: rgb(255 252 245 / 9%);
   --nav-selected: var(--color-primary);
   --ink-halo: rgb(14 18 23 / 96%);
 }
@@ -238,10 +236,9 @@ onBeforeUnmount(() => window.removeEventListener('app-viewport-change', syncKeyb
 
 .nav-indicator::before {
   border: 1px solid var(--glass-edge);
-  background: var(--lens-tint);
   box-shadow: inset 0 1px 1px var(--glass-glint), inset 0 -1px 0 var(--glass-edge);
-  -webkit-backdrop-filter: blur(4px) saturate(115%);
-  backdrop-filter: blur(4px) saturate(115%);
+  -webkit-backdrop-filter: saturate(135%);
+  backdrop-filter: saturate(135%);
 }
 
 .nav-indicator::after {
@@ -268,10 +265,7 @@ onBeforeUnmount(() => window.removeEventListener('app-viewport-change', syncKeyb
 }
 
 .is-dragging .nav-indicator::before {
-  background: transparent;
   box-shadow: inset 0 1px 1px var(--glass-glint), 0 3px 8px rgb(0 0 0 / 14%);
-  -webkit-backdrop-filter: saturate(135%);
-  backdrop-filter: saturate(135%);
 }
 
 .is-dragging .nav-indicator::after {
