@@ -12,8 +12,17 @@ import {
 } from '../api/bookshelf'
 import type { Book, BookGroup, SearchBook } from '../types'
 import { deleteBrowserBookCache, listBrowserCacheSummary } from '../utils/browserCache'
+import { pullChapterListFromServer } from '../utils/browserTocCache'
 import { isLocalBook } from '../utils/localBook'
 import { clearRecentReadBooks, getRecentReadBookKey, loadRecentReadBooks, removeRecentReadBook } from '../utils/recentBooks'
+
+const TOC_CACHE_REFRESH_CONCURRENCY = 3
+
+interface TocCacheRefreshResult {
+  total: number
+  refreshed: number
+  failed: number
+}
 
 export const useBookshelfStore = defineStore('bookshelf', () => {
   // ─── Bookshelf ───
@@ -72,7 +81,33 @@ export const useBookshelfStore = defineStore('bookshelf', () => {
     }
   }
 
-  async function refreshBooks() {
+  async function refreshRemoteTocCaches(serverBooks: Book[]): Promise<TocCacheRefreshResult> {
+    const remoteBooks = serverBooks.filter((book) => !isLocalBook(book))
+    let nextIndex = 0
+    let refreshed = 0
+    let failed = 0
+
+    const workers = Array.from(
+      { length: Math.min(TOC_CACHE_REFRESH_CONCURRENCY, remoteBooks.length) },
+      async () => {
+        while (nextIndex < remoteBooks.length) {
+          const book = remoteBooks[nextIndex]
+          nextIndex += 1
+          try {
+            await pullChapterListFromServer(book)
+            refreshed += 1
+          } catch {
+            failed += 1
+          }
+        }
+      },
+    )
+
+    await Promise.all(workers)
+    return { total: remoteBooks.length, refreshed, failed }
+  }
+
+  async function refreshBooks(): Promise<TocCacheRefreshResult> {
     refreshing.value = true
     try {
       const [serverBooks, browserSummaries] = await Promise.all([
@@ -84,7 +119,9 @@ export const useBookshelfStore = defineStore('bookshelf', () => {
         ...book,
         browserCachedChapterCount: isLocalBook(book) ? 0 : browserMap.get(book.bookUrl) || 0,
       }))
+      const tocResult = await refreshRemoteTocCaches(serverBooks)
       await refreshRecentBooks()
+      return tocResult
     } finally {
       refreshing.value = false
     }

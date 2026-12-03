@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { BookChapter } from '../types'
 import { getChapterList } from '../api/bookshelf'
 import { deleteBrowserCachedChapterLists, getBrowserCachedChapterList, setBrowserCachedChapterList } from './browserCache'
-import { getCachedChapterList } from './browserTocCache'
+import { getCachedChapterList, pullChapterListFromServer } from './browserTocCache'
 
 vi.mock('../api/bookshelf', () => ({ getChapterList: vi.fn() }))
 vi.mock('./browserCache', () => ({
@@ -67,5 +67,16 @@ describe('getCachedChapterList', () => {
 
     expect(getBrowserCachedChapterList).toHaveBeenCalledWith({ bookUrl: 'book', tocUrl: 'toc', origin: 'different-source' })
     expect(getChapterList).toHaveBeenCalledWith({ bookUrl: 'book', tocUrl: 'toc', bookSourceUrl: 'different-source', refresh: false })
+  })
+
+  it('pulls the server TOC cache without forcing an upstream refresh and replaces the browser copy', async () => {
+    vi.mocked(getChapterList).mockResolvedValue(chapters)
+
+    await expect(pullChapterListFromServer(book)).resolves.toEqual(chapters)
+
+    expect(getBrowserCachedChapterList).not.toHaveBeenCalled()
+    expect(getChapterList).toHaveBeenCalledWith({ bookUrl: 'book', tocUrl: 'toc', bookSourceUrl: 'source', refresh: false })
+    expect(deleteBrowserCachedChapterLists).toHaveBeenCalledWith('book')
+    expect(setBrowserCachedChapterList).toHaveBeenCalledWith({ bookUrl: 'book', tocUrl: 'toc', origin: 'source', chapters })
   })
 })
