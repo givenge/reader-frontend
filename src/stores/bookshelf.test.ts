@@ -1,9 +1,10 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { useBookshelfStore } from './bookshelf'
-import { getBookshelfWithCacheInfo } from '../api/bookshelf'
+import { getBookshelfWithCacheInfo, saveBooks } from '../api/bookshelf'
 import { listBrowserCacheSummary } from '../utils/browserCache'
 import { pullChapterListFromServer } from '../utils/browserTocCache'
+import { loadRecentReadBooks } from '../utils/recentBooks'
 
 vi.mock('../api/bookshelf', () => ({
   getBookshelfWithCacheInfo: vi.fn(),
@@ -32,14 +33,24 @@ vi.mock('../utils/recentBooks', () => ({
   removeRecentReadBook: vi.fn(),
 }))
 
-describe('bookshelf search state', () => {
+describe('bookshelf store', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
+    const storage = new Map<string, string>()
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => storage.set(key, value),
+      removeItem: (key: string) => storage.delete(key),
+    })
+    vi.mocked(saveBooks).mockReset().mockResolvedValue([])
     vi.mocked(getBookshelfWithCacheInfo).mockResolvedValue([])
-    vi.mocked(listBrowserCacheSummary).mockResolvedValue([])
+    vi.mocked(listBrowserCacheSummary).mockClear().mockResolvedValue([])
+    vi.mocked(loadRecentReadBooks).mockReturnValue([])
     vi.mocked(pullChapterListFromServer).mockReset()
     vi.mocked(pullChapterListFromServer).mockResolvedValue([])
   })
+
+  afterEach(() => vi.unstubAllGlobals())
 
   it('starts searches in single-source scope by default', () => {
     const store = useBookshelfStore()
@@ -53,8 +64,8 @@ describe('bookshelf search state', () => {
   })
 
 
-  it('does not display browser cache counts for uploaded local txt books', async () => {
-    vi.mocked(getBookshelfWithCacheInfo).mockResolvedValue([
+  it('shares browser cache counts across the shelf and recents while excluding local books', async () => {
+    const books = [
       {
         name: '本地书',
         author: '本地导入',
@@ -68,10 +79,12 @@ describe('bookshelf search state', () => {
         origin: 'https://source.example',
         bookUrl: 'https://book.example/1',
       },
-    ] as never)
+    ]
+    vi.mocked(getBookshelfWithCacheInfo).mockResolvedValue(books)
+    vi.mocked(loadRecentReadBooks).mockReturnValue(books.map((book) => ({ ...book, recentReadAt: 1 })))
     vi.mocked(listBrowserCacheSummary).mockResolvedValue([
-      { bookUrl: 'local-txt:abc', cachedChapterCount: 12, bytes: 100, updatedAt: 1 },
-      { bookUrl: 'https://book.example/1', cachedChapterCount: 3, bytes: 200, updatedAt: 2 },
+      { bookUrl: 'local-txt:abc', cachedChapterCount: 12 },
+      { bookUrl: 'https://book.example/1', cachedChapterCount: 3 },
     ])
     const store = useBookshelfStore()
 
@@ -79,6 +92,8 @@ describe('bookshelf search state', () => {
 
     expect(store.books.find((book) => book.bookUrl === 'local-txt:abc')?.browserCachedChapterCount).toBe(0)
     expect(store.books.find((book) => book.bookUrl === 'https://book.example/1')?.browserCachedChapterCount).toBe(3)
+    expect(store.recentBooks.map((book) => book.browserCachedChapterCount)).toEqual([0, 3])
+    expect(listBrowserCacheSummary).toHaveBeenCalledTimes(1)
   })
 
   it('pulls remote TOCs from the server cache and skips local books', async () => {
@@ -102,6 +117,7 @@ describe('bookshelf search state', () => {
     expect(pullChapterListFromServer).toHaveBeenCalledTimes(1)
     expect(pullChapterListFromServer).toHaveBeenCalledWith(remoteBook)
     expect(store.books).toHaveLength(2)
+    expect(listBrowserCacheSummary).toHaveBeenCalledTimes(1)
   })
 
   it('keeps the shelf refresh successful when an individual TOC pull fails', async () => {
@@ -129,5 +145,49 @@ describe('bookshelf search state', () => {
     expect(store.searchKey).toBe('星门')
     expect(store.searchScope).toBe('source')
     expect(store.searchSourceUrl).toBe('https://m.cuoceng.com')
+  })
+
+  it('remembers automatic moves per account without writing the server shelf', async () => {
+    const books = ['first', 'second', 'third'].map((bookUrl) => ({ bookUrl, name: bookUrl, author: '', origin: 'source' }))
+    vi.mocked(getBookshelfWithCacheInfo).mockResolvedValue(books)
+    localStorage.setItem('accessToken', 'reader-a:old-session')
+    const store = useBookshelfStore()
+    await store.fetchBooks()
+    store.moveBookToFront('second')
+    store.moveBookToFront('third')
+    expect(store.books.map((book) => book.bookUrl)).toEqual(['third', 'second', 'first'])
+    expect(saveBooks).not.toHaveBeenCalled()
+
+    localStorage.setItem('accessToken', 'reader-b:session')
+    await store.fetchBooks()
+    expect(store.books.map((book) => book.bookUrl)).toEqual(['first', 'second', 'third'])
+
+    localStorage.setItem('accessToken', 'reader-a:new-session')
+    setActivePinia(createPinia())
+    const reopened = useBookshelfStore()
+    await reopened.fetchBooks()
+    expect(reopened.books.map((book) => book.bookUrl)).toEqual(['third', 'second', 'first'])
+    await reopened.reorderBooks('third', 'first')
+    expect(vi.mocked(saveBooks).mock.calls[0]?.[0].map((book) => book.bookUrl)).toEqual(['second', 'first', 'third'])
+    vi.mocked(getBookshelfWithCacheInfo).mockResolvedValue([books[1]!, books[0]!, books[2]!])
+    await reopened.fetchBooks()
+    expect(reopened.books.map((book) => book.bookUrl)).toEqual(['second', 'first', 'third'])
+  })
+
+  it('keeps a newer automatic move if a manual save fails', async () => {
+    const store = useBookshelfStore()
+    store.books = ['first', 'second', 'third'].map((bookUrl) => ({ bookUrl, name: bookUrl, author: '', origin: 'source' }))
+    store.moveBookToFront('second')
+    let rejectSave!: (cause: Error) => void
+    vi.mocked(saveBooks).mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectSave = reject }))
+
+    const failedSave = expect(store.reorderBooks('second', 'third')).rejects.toThrow('unavailable')
+    store.moveBookToFront('third')
+    rejectSave(new Error('unavailable'))
+    await failedSave
+
+    expect(store.books.map((book) => book.bookUrl)).toEqual(['third', 'second', 'first'])
+    expect(store.sorting).toBe(false)
+    expect(saveBooks).toHaveBeenCalledTimes(1)
   })
 })

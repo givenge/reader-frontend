@@ -23,20 +23,32 @@ import { getBrowserCachedChapter, setBrowserCachedChapter } from '../utils/brows
 import { getCachedChapterList } from '../utils/browserTocCache'
 import { isLocalBook } from '../utils/localBook'
 import { saveRecentReadBook } from '../utils/recentBooks'
+import { createId } from '../utils/readingStats'
 import {
   DEFAULT_OPENAI_BASE_URL,
   requestOpenAISpeechAudio,
 } from '../utils/openaiSpeech'
 
 const READER_SESSION_KEY = 'reader-last-session'
+const READER_SESSION_PROGRESS_KEY = 'reader-last-session-progress'
 const READER_READ_HISTORY_PREFIX = 'reader-read-history:'
 const SERVER_PROGRESS_SCALE = 10000
 
 interface PersistedReaderSession {
+  snapshotId?: string
   book: Book
   chapters: BookChapter[]
   currentIndex: number
   chapterScrollProgress: number
+  updatedAt: number
+}
+
+interface PersistedReaderProgress {
+  snapshotId: string
+  currentIndex: number
+  chapterUrl: string
+  chapterScrollProgress: number
+  durChapterTime?: number
   updatedAt: number
 }
 
@@ -211,6 +223,7 @@ export const useReaderStore = defineStore('reader', () => {
   const positionRestorePending = ref(false)
   let loadBookRequestId = 0
   let loadChapterRequestId = 0
+  let sessionSnapshotId: string | undefined
 
   const currentChapter = computed(() => chapters.value[currentIndex.value] || null)
   const hasNext = computed(() => currentIndex.value < chapters.value.length - 1)
@@ -358,15 +371,37 @@ export const useReaderStore = defineStore('reader', () => {
   )
 
   function saveReaderSession() {
+    sessionSnapshotId = undefined
     if (!book.value || !chapters.value.length) return
+    const snapshotId = createId()
     const payload: PersistedReaderSession = {
+      snapshotId,
       book: book.value,
       chapters: chapters.value,
       currentIndex: currentIndex.value,
       chapterScrollProgress: chapterScrollProgress.value,
       updatedAt: Date.now(),
     }
-    localStorage.setItem(READER_SESSION_KEY, JSON.stringify(payload))
+    try {
+      localStorage.setItem(READER_SESSION_KEY, JSON.stringify(payload))
+      sessionSnapshotId = snapshotId
+    } catch { /* Keep the previous offline snapshot if storage is unavailable. */ }
+  }
+
+  function saveReaderSessionProgress() {
+    const chapter = currentChapter.value
+    if (!sessionSnapshotId || !book.value || !chapter) return
+    const payload: PersistedReaderProgress = {
+      snapshotId: sessionSnapshotId,
+      currentIndex: currentIndex.value,
+      chapterUrl: chapter.url,
+      chapterScrollProgress: chapterScrollProgress.value,
+      durChapterTime: book.value.durChapterTime,
+      updatedAt: Date.now(),
+    }
+    try {
+      localStorage.setItem(READER_SESSION_PROGRESS_KEY, JSON.stringify(payload))
+    } catch { /* Reading and server progress can continue without local storage. */ }
   }
 
   function encodeServerProgress(progress = chapterScrollProgress.value) {
@@ -435,12 +470,36 @@ export const useReaderStore = defineStore('reader', () => {
   }
 
   function getPersistedReaderSession(): PersistedReaderSession | null {
+    let session: PersistedReaderSession | null = null
     try {
       const raw = localStorage.getItem(READER_SESSION_KEY)
       if (!raw) return null
-      return JSON.parse(raw) as PersistedReaderSession
+      session = JSON.parse(raw) as PersistedReaderSession | null
+      if (!session?.snapshotId) return session
+
+      const rawProgress = localStorage.getItem(READER_SESSION_PROGRESS_KEY)
+      if (!rawProgress) return session
+      const progress = JSON.parse(rawProgress) as PersistedReaderProgress | null
+      if (!progress || progress.snapshotId !== session.snapshotId || !Number.isInteger(progress.currentIndex)) return session
+      const chapter = session.chapters[progress.currentIndex]
+      const ratio = progress.chapterScrollProgress
+      if (!chapter || chapter.url !== progress.chapterUrl || !Number.isFinite(ratio) || ratio < 0 || ratio > 1) return session
+
+      return {
+        ...session,
+        currentIndex: progress.currentIndex,
+        chapterScrollProgress: ratio,
+        updatedAt: progress.updatedAt,
+        book: {
+          ...session.book,
+          durChapterIndex: progress.currentIndex,
+          durChapterPos: ratio,
+          durChapterTime: progress.durChapterTime,
+          durChapterTitle: chapter.title || session.book.durChapterTitle,
+        },
+      }
     } catch {
-      return null
+      return session
     }
   }
 
@@ -454,6 +513,7 @@ export const useReaderStore = defineStore('reader', () => {
     loading.value = true
     book.value = session.book
     chapters.value = session.chapters
+    sessionSnapshotId = session.snapshotId
     loadReadChapterHistory(session.book)
 
     const nextIndex = Math.max(0, Math.min(session.currentIndex || 0, session.chapters.length - 1))
@@ -1252,6 +1312,7 @@ export const useReaderStore = defineStore('reader', () => {
 
     book.value = hydratedBook
     syncShelfBook(hydratedBook)
+    sessionSnapshotId = undefined
     chapters.value = []
     content.value = ''
     readingStatsStore.markBookOpened(hydratedBook.bookUrl)
@@ -1310,7 +1371,8 @@ export const useReaderStore = defineStore('reader', () => {
       saveRecentReadBook({ ...book.value, durChapterTime: openedAt })
     }
     localStorage.setItem('reader-currentIndex', String(index))
-    saveReaderSession()
+    if (sessionSnapshotId) saveReaderSessionProgress()
+    else saveReaderSession()
     markProgressDirty()
   }
 
@@ -1598,6 +1660,7 @@ export const useReaderStore = defineStore('reader', () => {
           })
         : await getCachedChapterList(book.value, { refresh: true })
       if (book.value?.bookUrl !== targetBookUrl || loadBookRequestId !== targetLoadRequestId) return
+      sessionSnapshotId = undefined
       chapters.value = refreshedChapters
       const targetIndex = Math.max(0, Math.min(chapters.value.length - 1, currentIndex.value))
       if (chapters.value[targetIndex]) {
@@ -1614,7 +1677,7 @@ export const useReaderStore = defineStore('reader', () => {
     if (positionRestorePending.value) return
     chapterScrollProgress.value = Math.max(0, Math.min(1, value))
     syncLocalBookProgress(chapterScrollProgress.value)
-    saveReaderSession()
+    saveReaderSessionProgress()
     markProgressDirty()
   }
 
@@ -1690,6 +1753,7 @@ export const useReaderStore = defineStore('reader', () => {
 
   function clear() {
     loadBookRequestId += 1
+    sessionSnapshotId = undefined
     loading.value = false
     chaptersLoading.value = false
     progressDirty.value = false

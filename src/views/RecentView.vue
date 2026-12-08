@@ -95,8 +95,7 @@ const filteredRecentBooks = computed(() => {
 })
 
 onMounted(async () => {
-  await shelfStore.fetchBooks().catch(() => undefined)
-  await shelfStore.refreshRecentBooks().catch(() => undefined)
+  await shelfStore.fetchBooks().catch(() => shelfStore.refreshRecentBooks().catch(() => undefined))
 })
 
 async function handleBookClick(book: Book | SearchBook) {
@@ -119,7 +118,7 @@ async function handleBookClick(book: Book | SearchBook) {
 
   openingBookUrl.value = currentBook.bookUrl
   try {
-    await shelfStore.moveBookToFront(currentBook.bookUrl).catch(() => undefined)
+    shelfStore.moveBookToFront(currentBook.bookUrl)
     const loadBookTask = readerStore.loadBook(currentBook)
     await router.push('/reader')
     const loadedBook = await loadBookTask

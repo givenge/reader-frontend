@@ -2,31 +2,36 @@
   <div class="reader-catalog" :style="{ background: theme.popup, color: theme.fontColor }">
     <div class="catalog-header">
       <div class="tabs">
-        <div 
-          class="tab" 
-          :class="{ active: activeTab === 'chapters' }" 
+        <button
+          class="tab"
+          type="button"
+          :class="{ active: activeTab === 'chapters' }"
+          :aria-pressed="activeTab === 'chapters'"
           @click="activeTab = 'chapters'"
         >
           目录
-        </div>
-        <div 
-          class="tab" 
-          :class="{ active: activeTab === 'bookmarks' }" 
+        </button>
+        <button
+          class="tab"
+          type="button"
+          :class="{ active: activeTab === 'bookmarks' }"
+          :aria-pressed="activeTab === 'bookmarks'"
           @click="activeTab = 'bookmarks'"
         >
           书签
-        </div>
+        </button>
       </div>
       <div class="header-actions">
         <button
           v-if="activeTab === 'chapters'"
           class="icon-btn"
+          aria-label="刷新目录"
           :disabled="store.chaptersLoading"
           @click="refreshCatalog"
         >
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-2.64-6.36M21 3v6h-6" /></svg>
         </button>
-        <button class="close-btn" @click="store.closePanel()">
+        <button class="close-btn" aria-label="关闭目录" @click="store.closePanel()">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18M6 6l12 12" /></svg>
         </button>
       </div>
@@ -46,12 +51,14 @@
     <div v-show="activeTab === 'chapters'" class="chapter-toolbar">
       <div class="search-box">
         <input
+          ref="searchInput"
           v-model="chapterSearch"
           type="text"
           placeholder="搜索章节..."
+          aria-label="搜索章节"
           class="search-input"
         />
-        <button v-if="chapterSearch" class="search-clear" @click="chapterSearch = ''">
+        <button v-if="chapterSearch" class="search-clear" aria-label="清除章节搜索" @click="clearChapterSearch">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18M6 6l12 12" /></svg>
         </button>
       </div>
@@ -59,7 +66,7 @@
         <button
           class="jump-btn"
           title="跳到目录顶部"
-          :disabled="!filteredChapters.length"
+          :disabled="store.chaptersLoading || !chapterCount"
           @click="scrollCatalogTo('top')"
         >
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -70,7 +77,7 @@
         <button
           class="jump-btn"
           title="跳到目录底部"
-          :disabled="!filteredChapters.length"
+          :disabled="store.chaptersLoading || !chapterCount"
           @click="scrollCatalogTo('bottom')"
         >
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -82,23 +89,47 @@
     </div>
 
     <!-- Chapters List -->
-    <div v-show="activeTab === 'chapters'" class="list-container" ref="listRef">
-      <div v-if="store.chaptersLoading" class="loading">加载目录中...</div>
-      <div v-else-if="filteredChapters.length === 0" class="empty">未找到匹配的章节</div>
+    <div
+      v-show="activeTab === 'chapters'"
+      ref="listRef"
+      class="list-container chapter-list"
+      :style="{ '--catalog-row-height': `${catalogRowHeight}px` }"
+      :role="hasChapterRows ? 'listbox' : undefined"
+      :aria-label="hasChapterRows ? '章节目录' : undefined"
+      :tabindex="hasChapterRows ? 0 : undefined"
+      :aria-activedescendant="hasChapterRows && focusedOffset !== undefined ? chapterOptionId(chapterIndexAt(focusedOffset)) : undefined"
+      @scroll.passive="syncCatalogViewport"
+      @keydown="handleCatalogKeys"
+    >
+      <div v-if="store.chaptersLoading" class="loading" role="status">加载目录中...</div>
+      <div v-else-if="chapterCount === 0" class="empty" role="status">未找到匹配的章节</div>
       <div
-        v-else
-        v-for="chapter in filteredChapters"
-        :key="chapter.index"
-        class="list-item"
-        :class="{ active: chapter.index === store.currentIndex, read: store.isChapterRead(chapter.index) }"
-        @click="goToChapter(chapter.index)"
+        v-else-if="activeTab === 'chapters'"
+        role="presentation"
+        :style="{
+          paddingTop: `${chapterWindow.start * catalogRowHeight}px`,
+          paddingBottom: `${(chapterCount - chapterWindow.end) * catalogRowHeight}px`,
+        }"
       >
-        <span class="item-index">{{ chapter.index + 1 }}</span>
-        <span class="item-title">{{ chapter.title }}</span>
-        <div class="item-status">
-          <span v-if="chapter.index === store.currentIndex" class="status-badge current">当前</span>
-          <span v-else-if="store.isChapterRead(chapter.index)" class="status-badge read">已读</span>
-          <span v-if="isChapterCached(chapter.url)" class="status-badge cached">已缓存</span>
+        <div
+          v-for="{ chapter, index, offset } in chapterRows"
+          :id="chapterOptionId(index)"
+          :key="index"
+          class="list-item"
+          :class="{ active: index === store.currentIndex, read: store.isChapterRead(index), focused: offset === focusedOffset }"
+          role="option"
+          :aria-selected="index === store.currentIndex"
+          :aria-posinset="offset + 1"
+          :aria-setsize="chapterCount"
+          @click="emit('jumpChapter', index)"
+        >
+          <span class="item-index">{{ index + 1 }}</span>
+          <span class="item-title">{{ chapter.title }}</span>
+          <div class="item-status">
+            <span v-if="index === store.currentIndex" class="status-badge current">当前</span>
+            <span v-else-if="store.isChapterRead(index)" class="status-badge read">已读</span>
+            <span v-if="isChapterCached(chapter.url)" class="status-badge cached">已缓存</span>
+          </div>
         </div>
       </div>
     </div>
@@ -136,12 +167,13 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, nextTick, watch } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount, nextTick, useId, watch } from 'vue'
 import { useReaderStore } from '../../stores/reader'
 import { useAppStore } from '../../stores/app'
 import type { Bookmark } from '../../types'
 import { listBrowserCachedChapterUrls } from '../../utils/browserCache'
 import { isLocalBook } from '../../utils/localBook'
+import { catalogRowHeight, getCatalogWindow } from '../../utils/readerCatalog'
 
 const props = withDefaults(defineProps<{
   initialTab?: 'chapters' | 'bookmarks'
@@ -157,28 +189,62 @@ const appStore = useAppStore()
 const theme = computed(() => store.currentTheme)
 const activeTab = ref<'chapters' | 'bookmarks'>(props.initialTab)
 const listRef = ref<HTMLElement>()
+const searchInput = ref<HTMLInputElement>()
 const bookmarkEditMode = ref(false)
 const selectedBookmarkKeys = ref<Set<string>>(new Set())
 const cachedChapterUrls = ref<Set<string>>(new Set())
 const chapterSearch = ref('')
+const catalogId = useId()
+const viewportHeight = ref(0)
+const scrollTop = ref(0)
+const keyboardOffset = ref(-1)
+let viewportObserver: ResizeObserver | undefined
+let showedChapters = false
 
-// Filtered chapters based on search
-const filteredChapters = computed(() => {
-  if (!chapterSearch.value.trim()) {
-    return store.chapters.map((chapter, index) => ({ ...chapter, index }))
-  }
-  const searchTerm = chapterSearch.value.toLowerCase().trim()
-  return store.chapters
-    .map((chapter, index) => ({ ...chapter, index }))
-    .filter(chapter => chapter.title.toLowerCase().includes(searchTerm))
+const matchingIndices = computed(() => {
+  const term = chapterSearch.value.trim().toLowerCase()
+  if (!term) return null
+  const indices: number[] = []
+  store.chapters.forEach((chapter, index) => {
+    if (chapter.title.toLowerCase().includes(term)) indices.push(index)
+  })
+  return indices
+})
+const chapterCount = computed(() => matchingIndices.value?.length ?? store.chapters.length)
+const hasChapterRows = computed(() => activeTab.value === 'chapters' && !store.chaptersLoading && chapterCount.value > 0)
+const chapterWindow = computed(() => getCatalogWindow(chapterCount.value, scrollTop.value, viewportHeight.value))
+const chapterRows = computed(() => {
+  const { start, end } = chapterWindow.value
+  return Array.from({ length: end - start }, (_, slot) => {
+    const offset = start + slot
+    const index = chapterIndexAt(offset)
+    return { chapter: store.chapters[index]!, index, offset }
+  })
+})
+const currentOffset = computed(() => matchingIndices.value?.indexOf(store.currentIndex) ?? store.currentIndex)
+const focusedOffset = computed(() => {
+  const { firstVisible, visibleEnd } = chapterWindow.value
+  if (firstVisible >= visibleEnd) return undefined
+  const isVisible = (offset: number) => offset >= firstVisible && offset < visibleEnd
+  if (isVisible(keyboardOffset.value)) return keyboardOffset.value
+  return isVisible(currentOffset.value) ? currentOffset.value : firstVisible
 })
 
 onMounted(() => {
-  activeTab.value = props.initialTab
-  scrollToCurrent()
+  if (listRef.value) {
+    viewportObserver = new ResizeObserver(syncCatalogViewport)
+    viewportObserver.observe(listRef.value)
+  }
+  syncChapterTab()
   store.fetchBookmarks()
   void refreshCachedChapterState()
 })
+onBeforeUnmount(() => viewportObserver?.disconnect())
+watch(hasChapterRows, syncChapterTab, { flush: 'post' })
+watch([matchingIndices, chapterCount], () => {
+  keyboardOffset.value = -1
+  syncCatalogViewport()
+}, { flush: 'post' })
 
 watch(() => props.initialTab, (tab) => {
   activeTab.value = tab
@@ -197,14 +263,41 @@ watch(() => store.book?.bookUrl, () => {
 
 watch(() => store.chapters, () => {
   void refreshCachedChapterState()
-}, { deep: true })
+})
+
+function chapterIndexAt(offset: number) {
+  return matchingIndices.value?.[offset] ?? offset
+}
+
+function chapterOptionId(index: number) {
+  return `${catalogId}-chapter-${index}`
+}
+
+function syncCatalogViewport() {
+  const list = listRef.value
+  const height = list?.clientHeight
+  if (!list || !height) return
+  viewportHeight.value = height
+  scrollTop.value = list.scrollTop
+}
+
+function syncChapterTab() {
+  if (!hasChapterRows.value) return
+  syncCatalogViewport()
+  if (!showedChapters) {
+    showedChapters = true
+    scrollToCurrent()
+  }
+}
 
 function scrollToCurrent() {
   nextTick(() => {
-    const activeEl = listRef.value?.querySelector('.list-item.active')
-    if (activeEl) {
-      activeEl.scrollIntoView({ block: 'center' })
-    }
+    const list = listRef.value
+    const offset = currentOffset.value
+    if (!list?.clientHeight || offset < 0 || offset >= chapterCount.value) return
+    keyboardOffset.value = -1
+    list.scrollTop = offset * catalogRowHeight - (list.clientHeight - catalogRowHeight) / 2
+    syncCatalogViewport()
   })
 }
 
@@ -217,8 +310,43 @@ function scrollCatalogTo(position: 'top' | 'bottom') {
   })
 }
 
-async function goToChapter(index: number) {
-  emit('jumpChapter', index)
+function handleCatalogKeys(event: KeyboardEvent) {
+  const list = listRef.value
+  const focused = focusedOffset.value
+  if (!list || !hasChapterRows.value || focused === undefined || event.altKey || event.ctrlKey || event.metaKey) return
+
+  let offset = focused
+  const pageRows = Math.max(1, Math.floor(viewportHeight.value / catalogRowHeight))
+  switch (event.key) {
+    case 'ArrowDown': offset++; break
+    case 'ArrowUp': offset--; break
+    case 'PageDown': offset += pageRows; break
+    case 'PageUp': offset -= pageRows; break
+    case 'Home': offset = 0; break
+    case 'End': offset = chapterCount.value - 1; break
+    case 'Enter':
+    case ' ':
+      event.preventDefault()
+      event.stopPropagation()
+      emit('jumpChapter', chapterIndexAt(focused))
+      return
+    default: return
+  }
+
+  event.preventDefault()
+  event.stopPropagation()
+  offset = Math.max(0, Math.min(chapterCount.value - 1, offset))
+  keyboardOffset.value = offset
+  const rowTop = offset * catalogRowHeight
+  const rowBottom = rowTop + catalogRowHeight
+  if (rowTop < list.scrollTop) list.scrollTop = rowTop
+  else if (rowBottom > list.scrollTop + list.clientHeight) list.scrollTop = rowBottom - list.clientHeight
+  syncCatalogViewport()
+}
+
+function clearChapterSearch() {
+  chapterSearch.value = ''
+  searchInput.value?.focus()
 }
 
 async function refreshCatalog() {
@@ -327,6 +455,10 @@ function formatDate(ts?: number) {
   font-weight: 500;
   cursor: pointer;
   opacity: 0.6;
+  font-family: inherit;
+  color: inherit;
+  background: transparent;
+  border: none;
   border-bottom: 2px solid transparent;
   padding: 0 4px;
 }
@@ -369,6 +501,26 @@ function formatDate(ts?: number) {
   padding: 4px 0 8px;
   -webkit-overflow-scrolling: touch;
   overscroll-behavior: contain;
+}
+
+.chapter-list {
+  padding: 0;
+  overflow-anchor: none;
+}
+
+.chapter-list .list-item {
+  height: var(--catalog-row-height);
+  box-sizing: border-box;
+}
+
+.chapter-list:focus-visible {
+  outline: 2px solid var(--color-primary, #c97f3a);
+  outline-offset: -2px;
+}
+
+.chapter-list:focus-visible .list-item.focused {
+  outline: 2px solid currentColor;
+  outline-offset: -2px;
 }
 
 .chapter-toolbar {

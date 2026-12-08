@@ -31,10 +31,65 @@ export const useBookshelfStore = defineStore('bookshelf', () => {
   const loading = ref(false)
   const refreshing = ref(false)
   const sorting = ref(false)
+  const openOrders = new Map<string, string[]>()
 
-  async function refreshRecentBooks() {
-    const browserSummaries = await listBrowserCacheSummary().catch(() => [])
-    const browserMap = new Map(browserSummaries.map((item) => [item.bookUrl, item.cachedChapterCount]))
+  function openOrderKey() {
+    const prefix = 'reader-shelf-open-order:'
+    try {
+      const token = localStorage.getItem('accessToken')?.trim() || ''
+      const separator = token.indexOf(':')
+      return separator > 0 ? `${prefix}${token.slice(0, separator)}` : prefix
+    } catch { return prefix }
+  }
+
+  function getOpenOrder(key: string) {
+    const cached = openOrders.get(key)
+    if (cached) return cached
+    let order: string[] = []
+    try {
+      const stored: unknown = JSON.parse(localStorage.getItem(key) || '[]')
+      if (Array.isArray(stored)) order = stored.filter((url): url is string => typeof url === 'string')
+    } catch { /* Storage may be unavailable. */ }
+    openOrders.set(key, order)
+    return order
+  }
+
+  function setOpenOrder(key: string, order: string[]) {
+    openOrders.set(key, order)
+    try {
+      if (order.length) localStorage.setItem(key, JSON.stringify(order))
+      else localStorage.removeItem(key)
+    } catch { /* Keep the order in memory if storage is unavailable. */ }
+  }
+
+  function applyOpenOrder(shelf: Book[], order: string[]) {
+    if (!order.length) return shelf
+    const byUrl = new Map(shelf.map((book) => [book.bookUrl, book]))
+    const opened: Book[] = []
+    for (const url of order) {
+      const book = byUrl.get(url)
+      if (book) {
+        opened.push(book)
+        byUrl.delete(url)
+      }
+    }
+    return [...opened, ...byUrl.values()]
+  }
+
+  function applySavedOpenOrder(shelf: Book[]) {
+    const key = openOrderKey()
+    const order = getOpenOrder(key)
+    if (!order.length) return shelf
+    const urls = new Set(shelf.map((book) => book.bookUrl))
+    const present = order.filter((url) => urls.has(url))
+    if (present.length !== order.length) setOpenOrder(key, present)
+    return applyOpenOrder(shelf, present)
+  }
+
+  async function refreshRecentBooks(browserCounts?: Map<string, number>) {
+    const browserMap = browserCounts ?? new Map(
+      (await listBrowserCacheSummary().catch(() => [])).map((item) => [item.bookUrl, item.cachedChapterCount]),
+    )
     const shelfMap = new Map(books.value.map((book) => [getRecentReadBookKey(book), book]))
     recentBooks.value = loadRecentReadBooks().map((entry) => {
       const shelfBook = shelfMap.get(getRecentReadBookKey(entry))
@@ -71,11 +126,11 @@ export const useBookshelfStore = defineStore('bookshelf', () => {
         listBrowserCacheSummary().catch(() => []),
       ])
       const browserMap = new Map(browserSummaries.map((item) => [item.bookUrl, item.cachedChapterCount]))
-      books.value = serverBooks.map((book) => ({
+      books.value = applySavedOpenOrder(serverBooks.map((book) => ({
         ...book,
         browserCachedChapterCount: isLocalBook(book) ? 0 : browserMap.get(book.bookUrl) || 0,
-      }))
-      await refreshRecentBooks()
+      })))
+      await refreshRecentBooks(browserMap)
     } finally {
       loading.value = false
     }
@@ -115,12 +170,12 @@ export const useBookshelfStore = defineStore('bookshelf', () => {
         listBrowserCacheSummary().catch(() => []),
       ])
       const browserMap = new Map(browserSummaries.map((item) => [item.bookUrl, item.cachedChapterCount]))
-      books.value = serverBooks.map((book) => ({
+      books.value = applySavedOpenOrder(serverBooks.map((book) => ({
         ...book,
         browserCachedChapterCount: isLocalBook(book) ? 0 : browserMap.get(book.bookUrl) || 0,
-      }))
+      })))
       const tocResult = await refreshRemoteTocCaches(serverBooks)
-      await refreshRecentBooks()
+      await refreshRecentBooks(browserMap)
       return tocResult
     } finally {
       refreshing.value = false
@@ -130,7 +185,7 @@ export const useBookshelfStore = defineStore('bookshelf', () => {
   async function removeBook(book: Book) {
     await apiDeleteBook(book)
     await deleteBrowserBookCache(book.bookUrl).catch(() => undefined)
-    books.value = books.value.filter((b) => b.bookUrl !== book.bookUrl)
+    books.value = applySavedOpenOrder(books.value.filter((b) => b.bookUrl !== book.bookUrl))
     await refreshRecentBooks()
   }
 
@@ -247,7 +302,7 @@ export const useBookshelfStore = defineStore('bookshelf', () => {
     if (toDelete.length === 0) return
     await apiDeleteBooks(toDelete as Book[])
     await Promise.all(toDelete.map((book) => deleteBrowserBookCache(book.bookUrl).catch(() => undefined)))
-    books.value = books.value.filter(b => !selectedBookUrls.value.has(b.bookUrl))
+    books.value = applySavedOpenOrder(books.value.filter(b => !selectedBookUrls.value.has(b.bookUrl)))
     clearSelection()
   }
 
@@ -261,7 +316,7 @@ export const useBookshelfStore = defineStore('bookshelf', () => {
   }
 
   async function reorderBooks(draggedUrl: string, targetUrl: string) {
-    if (!draggedUrl || !targetUrl || draggedUrl === targetUrl) return
+    if (sorting.value || !draggedUrl || !targetUrl || draggedUrl === targetUrl) return
 
     const snapshot = books.value.slice()
     const fromIndex = snapshot.findIndex((book) => book.bookUrl === draggedUrl)
@@ -272,39 +327,37 @@ export const useBookshelfStore = defineStore('bookshelf', () => {
     const [moved] = next.splice(fromIndex, 1)
     next.splice(toIndex, 0, moved)
 
+    const key = openOrderKey()
+    const previousOrder = getOpenOrder(key)
+    if (previousOrder.length) setOpenOrder(key, [])
     books.value = next
     sorting.value = true
     try {
       await apiSaveBooks(next)
     } catch (error) {
-      books.value = snapshot
+      const openedWhileSaving = getOpenOrder(key)
+      if (previousOrder.length) setOpenOrder(key, [...new Set([...openedWhileSaving, ...previousOrder])])
+      if (openOrderKey() === key) {
+        books.value = applyOpenOrder(books.value, [...openedWhileSaving, ...snapshot.map((book) => book.bookUrl)])
+      }
       throw error
     } finally {
       sorting.value = false
     }
   }
 
-  async function moveBookToFront(bookUrl: string) {
+  function moveBookToFront(bookUrl: string) {
     if (!bookUrl || books.value.length <= 1) return
 
-    const snapshot = books.value.slice()
-    const fromIndex = snapshot.findIndex((book) => book.bookUrl === bookUrl)
-    if (fromIndex <= 0) return
+    const fromIndex = books.value.findIndex((book) => book.bookUrl === bookUrl)
+    if (fromIndex < 0 || (fromIndex === 0 && !sorting.value)) return
 
-    const next = snapshot.slice()
+    const key = openOrderKey()
+    setOpenOrder(key, [bookUrl, ...getOpenOrder(key).filter((url) => url !== bookUrl)])
+    if (fromIndex === 0) return
+    const next = books.value.slice()
     const [moved] = next.splice(fromIndex, 1)
-    next.unshift(moved)
-
-    books.value = next
-    sorting.value = true
-    try {
-      await apiSaveBooks(next)
-    } catch (error) {
-      books.value = snapshot
-      throw error
-    } finally {
-      sorting.value = false
-    }
+    books.value = [moved, ...next]
   }
 
   return {

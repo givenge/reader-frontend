@@ -124,6 +124,133 @@ describe('reader local txt chapters', () => {
     expect(store.positionRestorePending).toBe(true)
   })
 
+  it.each([0, 0.0001, 1])('restores compact progress %s without rewriting the chapter list', async (progress) => {
+    const book = { bookUrl: 'book-offline', name: '离线小说', author: '作者', origin: 'source', durChapterPos: 4321 }
+    vi.mocked(getChapterList).mockResolvedValue([
+      { title: '第一章', url: 'chapter-0', index: 0 },
+      { title: '第二章', url: 'chapter-1', index: 1 },
+    ])
+    vi.mocked(getBrowserCachedChapter).mockResolvedValue('离线正文')
+    const store = useReaderStore()
+    await store.loadBook(book)
+    const snapshot = localStorage.getItem('reader-last-session')
+    await store.loadChapter(1, false, { intent: 'start' })
+    store.completeChapterLoadIntent('start')
+    vi.mocked(localStorage.setItem).mockClear()
+
+    store.setChapterScrollProgress(0.5)
+    store.setChapterScrollProgress(progress)
+
+    expect(localStorage.getItem('reader-last-session')).toBe(snapshot)
+    expect(vi.mocked(localStorage.setItem).mock.calls.map(([key]) => key)).toEqual([
+      'reader-last-session-progress', 'reader-last-session-progress',
+    ])
+    const compact = JSON.parse(localStorage.getItem('reader-last-session-progress')!)
+    expect(compact).toMatchObject({ currentIndex: 1, chapterUrl: 'chapter-1', chapterScrollProgress: progress })
+    expect(compact).not.toHaveProperty('chapters')
+
+    setActivePinia(createPinia())
+    useAppStore().setOnlineStatus(false)
+    const restored = useReaderStore()
+    await expect(restored.restorePersistedSession()).resolves.toBe(true)
+    expect(restored.currentIndex).toBe(1)
+    expect(restored.chapterScrollProgress).toBe(progress)
+    expect(restored.book?.durChapterTitle).toBe('第二章')
+    expect(restored.content).toBe('离线正文')
+    expect(getBookContent).not.toHaveBeenCalled()
+  })
+
+  it('restores a legacy offline session and migrates its snapshot once', async () => {
+    localStorage.setItem('reader-last-session', JSON.stringify({
+      book: { bookUrl: 'book-legacy', name: '旧会话', author: '', origin: 'source', durChapterIndex: 0, durChapterPos: 6250 },
+      chapters: [{ title: '旧版章节', url: 'legacy-chapter', index: 0 }],
+      currentIndex: 0,
+      chapterScrollProgress: 0.625,
+      updatedAt: 10,
+    }))
+    vi.mocked(getBrowserCachedChapter).mockResolvedValue('旧版正文')
+    const store = useReaderStore()
+
+    await expect(store.restorePersistedSession()).resolves.toBe(true)
+    expect(store.chapterScrollProgress).toBe(0.625)
+    const migrated = localStorage.getItem('reader-last-session')!
+    expect(JSON.parse(migrated).snapshotId).toBeTruthy()
+    store.completeChapterLoadIntent('resume')
+    store.setChapterScrollProgress(0.8)
+    expect(localStorage.getItem('reader-last-session')).toBe(migrated)
+    expect(store.getPersistedReaderSession()?.chapterScrollProgress).toBe(0.8)
+  })
+
+  it('ignores progress from an earlier source snapshot or another chapter in the same snapshot', async () => {
+    const book = { bookUrl: 'same-book', name: '换源测试', author: '', origin: 'source-a' }
+    vi.mocked(getChapterList).mockResolvedValue([{ title: '第一章', url: 'same-chapter', index: 0 }])
+    const store = useReaderStore()
+    await store.loadBook(book)
+    store.setChapterScrollProgress(0.9)
+    const oldProgress = JSON.parse(localStorage.getItem('reader-last-session-progress')!)
+
+    await store.loadBook({ ...book, origin: 'source-b', durChapterPos: 0 })
+    const session = store.getPersistedReaderSession()
+    expect(session?.book.origin).toBe('source-b')
+    expect(session?.chapterScrollProgress).toBe(0)
+
+    localStorage.setItem('reader-last-session-progress', JSON.stringify({ ...oldProgress, snapshotId: session?.snapshotId, chapterUrl: 'elsewhere' }))
+    expect(store.getPersistedReaderSession()?.chapterScrollProgress).toBe(0)
+    localStorage.setItem('reader-last-session-progress', '{')
+    expect(store.getPersistedReaderSession()?.chapterScrollProgress).toBe(0)
+  })
+
+  it('keeps the last valid offline session when storage fails and saves again after navigation', async () => {
+    vi.mocked(getChapterList).mockResolvedValue([{ title: '第一章', url: 'chapter-0', index: 0 }])
+    vi.mocked(getBookContent).mockResolvedValue('正文')
+    const store = useReaderStore()
+    const book = { bookUrl: 'local-txt:older', name: '旧书', author: '', origin: 'local-txt' }
+    await store.loadBook(book)
+    store.setChapterScrollProgress(0.5)
+
+    const setItem = vi.mocked(localStorage.setItem).getMockImplementation()!
+    let failingKey = 'reader-last-session-progress'
+    vi.mocked(localStorage.setItem).mockImplementation((key, value) => {
+      if (key === failingKey) throw new Error('storage unavailable')
+      setItem(key, value)
+    })
+    store.setChapterScrollProgress(0.7)
+    expect(store.chapterScrollProgress).toBe(0.7)
+    expect(store.getPersistedReaderSession()?.chapterScrollProgress).toBe(0.5)
+
+    failingKey = 'reader-last-session'
+    const nextBook = { ...book, bookUrl: 'local-txt:newer', name: '新书' }
+    await expect(store.loadBook(nextBook)).resolves.toMatchObject({ bookUrl: nextBook.bookUrl })
+    await store.loadChapter(0, false, { intent: 'start' })
+    store.completeChapterLoadIntent('start')
+    store.setChapterScrollProgress(0.2)
+    expect(store.getPersistedReaderSession()?.book.bookUrl).toBe(book.bookUrl)
+    expect(store.getPersistedReaderSession()?.chapterScrollProgress).toBe(0.5)
+
+    failingKey = ''
+    await store.loadChapter(0, false, { intent: 'start' })
+    expect(store.getPersistedReaderSession()?.book.bookUrl).toBe(nextBook.bookUrl)
+    expect(store.getPersistedReaderSession()?.chapterScrollProgress).toBe(0)
+  })
+
+  it('replaces the offline TOC after a successful refresh and keeps it when the refresh fails', async () => {
+    const store = useReaderStore()
+    const oldChapter = { title: '旧章节', url: 'old-chapter', index: 0 }
+    const newChapter = { title: '新章节', url: 'new-chapter', index: 0 }
+    vi.mocked(getChapterList).mockResolvedValue([oldChapter])
+    vi.mocked(getBookContent).mockResolvedValue('正文')
+    await store.loadBook({ bookUrl: 'local-txt:refresh', name: '刷新目录', author: '', origin: 'local-txt' })
+    store.setChapterScrollProgress(0.4)
+
+    vi.mocked(getChapterList).mockResolvedValue([newChapter])
+    vi.mocked(getBookContent).mockRejectedValueOnce(new Error('fetch failed'))
+    await expect(store.refreshChapters()).rejects.toThrow('fetch failed')
+    expect(store.getPersistedReaderSession()).toMatchObject({ chapters: [oldChapter], chapterScrollProgress: 0.4 })
+
+    await store.refreshChapters()
+    expect(store.getPersistedReaderSession()?.chapters).toEqual([newChapter])
+  })
+
   it('discards an older slow chapter when the reader has selected another', async () => {
     const store = useReaderStore()
     vi.mocked(getChapterList).mockResolvedValue([

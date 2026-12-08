@@ -192,7 +192,7 @@ function close() {
 async function startReading() {
   if (!props.book) return
   const b = props.book as Book
-  await shelfStore.moveBookToFront(b.bookUrl).catch(() => undefined)
+  shelfStore.moveBookToFront(b.bookUrl)
   const loadedBook = await readerStore.loadBook(b)
   if (!loadedBook || loadedBook.bookUrl !== b.bookUrl || readerStore.book?.bookUrl !== b.bookUrl) return
   await readerStore.loadChapter(readerStore.currentIndex)
@@ -203,7 +203,7 @@ async function startReading() {
 async function readChapter(index: number) {
   if (!props.book) return
   const b = props.book as Book
-  await shelfStore.moveBookToFront(b.bookUrl).catch(() => undefined)
+  shelfStore.moveBookToFront(b.bookUrl)
   const loadedBook = await readerStore.loadBook(b)
   if (!loadedBook || loadedBook.bookUrl !== b.bookUrl || readerStore.book?.bookUrl !== b.bookUrl) return
   await readerStore.loadChapter(index)

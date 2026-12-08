@@ -17,8 +17,6 @@ export interface BrowserChapterCacheRecord {
 export interface BrowserBookCacheSummary {
   bookUrl: string
   cachedChapterCount: number
-  bytes: number
-  updatedAt: number
 }
 
 export interface BrowserChapterListCacheRecord {
@@ -155,56 +153,53 @@ export async function setBrowserCachedChapterList(params: {
   }, TOC_STORE_NAME)
 }
 
-async function deleteBookRecords<T extends { key: string }>(bookUrl: string, storeName: string) {
+async function deleteBookRecords(bookUrl: string, storeName: string) {
   return withStore('readwrite', async (store) => {
-    const index = store.index('bookUrl')
-    const records = await requestToPromise(index.getAll(IDBKeyRange.only(bookUrl)))
-    await Promise.all((records as T[]).map((record) => requestToPromise(store.delete(record.key))))
+    const keys = await requestToPromise(store.index('bookUrl').getAllKeys(bookUrl))
+    await Promise.all(keys.map((key) => requestToPromise(store.delete(key))))
   }, storeName)
 }
 
 export async function deleteBrowserBookCache(bookUrl: string) {
-  await deleteBookRecords<BrowserChapterCacheRecord>(bookUrl, STORE_NAME)
-  await deleteBookRecords<BrowserChapterListCacheRecord>(bookUrl, TOC_STORE_NAME)
+  await deleteBookRecords(bookUrl, STORE_NAME)
+  await deleteBookRecords(bookUrl, TOC_STORE_NAME)
 }
 
 export async function deleteBrowserCachedChapterLists(bookUrl: string) {
-  await deleteBookRecords<BrowserChapterListCacheRecord>(bookUrl, TOC_STORE_NAME)
+  await deleteBookRecords(bookUrl, TOC_STORE_NAME)
 }
 
 export async function countBrowserBookCache(bookUrl: string) {
-  const summaries = await listBrowserCacheSummary()
-  return summaries.find((item) => item.bookUrl === bookUrl)?.cachedChapterCount || 0
+  return withStore('readonly', (store) => requestToPromise(store.index('bookUrl').count(bookUrl)))
 }
 
 export async function listBrowserCachedChapterUrls(bookUrl: string) {
   return withStore('readonly', async (store) => {
-    const index = store.index('bookUrl')
-    const records = await requestToPromise(index.getAll(IDBKeyRange.only(bookUrl)))
-    return new Set((records as BrowserChapterCacheRecord[]).map((record) => record.chapterUrl).filter(Boolean))
+    const keys = await requestToPromise(store.index('bookUrl').getAllKeys(bookUrl))
+    const prefixLength = cacheKey(bookUrl, '').length
+    return new Set(keys.map((key) => (key as string).slice(prefixLength)).filter(Boolean))
   })
 }
 
 export async function listBrowserCacheSummary(): Promise<BrowserBookCacheSummary[]> {
-  return withStore('readonly', async (store) => {
-    const records = await requestToPromise(store.getAll())
-    const summaryMap = new Map<string, BrowserBookCacheSummary>()
-
-    ;(records as BrowserChapterCacheRecord[]).forEach((record) => {
-      const current = summaryMap.get(record.bookUrl) || {
-        bookUrl: record.bookUrl,
-        cachedChapterCount: 0,
-        bytes: 0,
-        updatedAt: 0,
+  return withStore('readonly', (store) => new Promise<BrowserBookCacheSummary[]>((resolve, reject) => {
+    const index = store.index('bookUrl')
+    const summaries: BrowserBookCacheSummary[] = []
+    const books = index.openKeyCursor(null, 'nextunique')
+    books.onerror = () => reject(books.error)
+    books.onsuccess = () => {
+      const cursor = books.result
+      if (!cursor) {
+        resolve(summaries)
+        return
       }
-      current.cachedChapterCount += 1
-      current.bytes += record.size || 0
-      current.updatedAt = Math.max(current.updatedAt, record.updatedAt || 0)
-      summaryMap.set(record.bookUrl, current)
-    })
-
-    return Array.from(summaryMap.values()).sort((a, b) => b.updatedAt - a.updatedAt)
-  })
+      const bookUrl = cursor.key as string
+      const count = index.count(bookUrl)
+      count.onerror = () => reject(count.error)
+      count.onsuccess = () => summaries.push({ bookUrl, cachedChapterCount: count.result })
+      cursor.continue()
+    }
+  }))
 }
 
 export async function clearAllBrowserCache() {
