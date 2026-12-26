@@ -862,7 +862,10 @@ function buildServerSavedPosition(): SavedReadingPosition | null {
 
 function loadSavedReadingPosition() {
   const key = getPositionStorageKey()
-  if (!key) return
+  if (!key) {
+    store.completeChapterLoadIntent('resume')
+    return
+  }
   let localSaved: SavedReadingPosition | null = null
   try {
     const raw = localStorage.getItem(key)
